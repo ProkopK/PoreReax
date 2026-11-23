@@ -28,6 +28,7 @@ from porereax.molecule_structure import MoleculeStructureSampler
 from porereax.rdf import RdfSampler
 from porereax.regions import Region
 from porereax.utils import _neighbor_atoms_excluding, read_pore_yml
+from porereax.diffusion import DiffusionSampler
 
 logger = logging.getLogger(__name__)
 
@@ -278,6 +279,7 @@ class Sample:
             "molecule_structure_samplers": [],
             "rdf_samplers": [],
             "reaction_samplers": [],
+            "diffusion_samplers": [],
         }
         # Registry mapping sampler_inputs key -> (SamplerClass, kind, extra_kwarg_keys)
         self._SAMPLER_REGISTRY = {
@@ -308,6 +310,12 @@ class Sample:
                 ReactionSampler,
                 "atom",
                 ["reactions", "num_bins", "direction", "position"],
+            ),
+
+            "diffusion_samplers": (
+                DiffusionSampler,
+                "atom",
+                ["atoms", "num_bins", "direction", "conditions",  "sample_each_residue", "len_correration", "new_time_origin", "sample_step", "len_frame"],
             ),
         }
 
@@ -872,6 +880,40 @@ class Sample:
         }
         self.sampler_inputs["reaction_samplers"].append(inputs)
 
+    def add_diffusion_sampling(
+        self,
+        name_out: str,
+        atoms: list[dict],
+        dimension: str,
+        region: Region = "Box",
+        num_bins=200,
+        direction="z",
+        conditions: dict | None = None,
+        len_correration=2e-11, 
+        new_time_origin=2e-13, 
+        sample_step=20, 
+        len_frame=1e-15,
+        sample_each_residue=False
+    ):
+        """
+        """
+        inputs = {
+            "name_out": name_out,
+            "atoms": atoms,
+            "dimension": dimension,
+            "region": region,
+            "num_bins": num_bins,
+            "direction": direction,
+            "conditions": conditions if conditions is not None else {},
+            "len_correration": len_correration,  
+            "new_time_origin": new_time_origin, "sample_step": sample_step, 
+            "len_frame": len_frame,"corr_steps": int(round(len_correration/len_frame/sample_step)),
+            "new_time_origin_steps": int(round(new_time_origin/len_frame/sample_step)),
+            "sample_each_residue": sample_each_residue
+        }
+        self.sampler_inputs["diffusion_samplers"].append(inputs)
+
+
     def _add_sampler(self, sampler: Sampler):
         """
         Add a sampler to the Sample instance.
@@ -1319,6 +1361,12 @@ class Sample:
                 frame.particles.positions.array
             )
 
+            if ("Velocity" in frame.particles) and ("diffusion_samplers" in self._SAMPLER_REGISTRY.keys()):
+                velocity = frame.particles.velocities.array
+            else:
+                velocity = None
+            
+
             # Sampling
             for sampler in self.samplers:
                 sampler.sample(
@@ -1329,6 +1377,7 @@ class Sample:
                     frame=frame,
                     bond_enum=bond_enum,
                     positions_transformed=positions_transformed,
+                    velocity=velocity
                 )
 
         for sampler in self.samplers:
