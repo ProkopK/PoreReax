@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- 
+- `merge_data`: merge the sampler results of multiple consecutive runs into
+  one data file.
 
 ### Fixed
 

@@ -502,6 +502,7 @@ def plot_data(
 
     data = utils.load_object(link_data)
     input_params = data.pop("input_params", None)
+    data.pop("num_frames", None)  # only stored by MoleculeStructureSampler
     sampler_type = input_params["sampler_type"]
 
     if axis is None:

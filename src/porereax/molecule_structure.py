@@ -206,6 +206,7 @@ class MoleculeStructureSampler(Sampler):
                 )
                 for structure in combined_data[atom]:
                     combined_data[atom][structure] /= num_frames
+        combined_data["num_frames"] = num_frames
 
         save_object(combined_data, self._name_out + ".obj")
 

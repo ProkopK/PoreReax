@@ -7,6 +7,7 @@ visualising the results.
 
 import logging
 
+from porereax.merge import merge_data
 from porereax.plot import plot_data
 from porereax.sample import Sample
 from porereax.simulate import Simulate
@@ -23,5 +24,6 @@ __all__ = [
     "get_data",
     "get_identifiers",
     "load_object",
+    "merge_data",
     "plot_data",
 ]

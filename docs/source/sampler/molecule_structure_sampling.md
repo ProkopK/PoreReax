@@ -28,8 +28,11 @@ Unlike every other sampler, `molecule_structure.obj` is not keyed by structure i
     "O": {"O(Si+Si)": 812.3, "O(H+Si)": 140.1, "O(H+H)": 64.0, ...},
     "Si": {"Si(O+O+O+O)": 501.7, ...},
     "H": {"H(O)": 205.4, ...},
+    "num_frames": 1001,
     "input_params": {...},
 }
 ```
+
+`num_frames` is the number of sampled frames, used to weight runs when [merging](../analysis/visualization.md#merging-consecutive-runs) them.
 
 `get_identifiers("molecule_structure.obj")` therefore returns atom type names (`"O"`, `"Si"`, `"H"`), and `get_data(..., "O")` returns that atom type's whole structure-count dictionary. [`plot_data`](../analysis/visualization.md) plots the first identifier of the identifiers list as a bar chart.

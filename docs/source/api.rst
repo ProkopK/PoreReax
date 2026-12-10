@@ -9,6 +9,7 @@ API Reference
    porereax.bond_length
    porereax.charge
    porereax.density
+   porereax.merge
    porereax.meta_sampler
    porereax.molecule_structure
    porereax.plot

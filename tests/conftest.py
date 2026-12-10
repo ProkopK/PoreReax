@@ -114,6 +114,9 @@ def assert_sampler_data(obj_1, obj_2, check_for_std):
     for identifier in obj_1.keys():
         if identifier == "input_params":
             continue
+        if identifier == "num_frames":
+            assert obj_1[identifier] == obj_2[identifier]
+            continue
         assert obj_1[identifier].keys() == obj_2[identifier].keys(), (
             f"Sampler data keys for identifier '{identifier}' do not match."
         )
