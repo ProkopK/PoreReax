@@ -9,4 +9,4 @@ def test_reaction(sampler, tmp_path):
         dimension="Time",
         position="reactant",
     )
-    sampler._init_samplers(sampler.sampler_inputs, -1)
+    sampler._init_samplers(-1)

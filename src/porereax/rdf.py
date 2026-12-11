@@ -6,6 +6,7 @@ specified atom pairs.
 """
 
 import numpy as np
+from ovito.data import CutoffNeighborFinder
 
 from porereax.meta_sampler import (
     _NAME_OUT_PARAM,
@@ -124,8 +125,6 @@ class RdfSampler(AtomSampler):
         bond_enum: object,
         positions_transformed: np.ndarray,
     ):
-        from ovito.data import CutoffNeighborFinder
-
         # Create CutoffNeighborFinder for efficient neighbor search
         finder = CutoffNeighborFinder(self._r_max, frame)
 

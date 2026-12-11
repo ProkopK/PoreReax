@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 
 
+### Changed
+
+- `Sample` imports OVITO at module level and runs parallel sampling with the `spawn` start method, so `ovito` may now be imported anywhere, including in user scripts.
+
 ### Fixed
 
 - 

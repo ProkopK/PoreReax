@@ -5,6 +5,7 @@ import pytest
 from conftest import assert_sample_object_files
 
 from porereax.sample import Sample
+from porereax.utils import load_object
 
 TEST_DATA_DIR = Path(__file__).parent / "data"
 atom_lib = {"Si": 1, "O": 2, "H": 3}
@@ -46,9 +47,9 @@ def test_sample_initialization_with_system_yaml():
 @pytest.mark.parametrize(
     "kwargs, expected_exception, expected_message",
     [
-        # ({"atom_lib": [1, 2, 3]}, TypeError, "atom_lib must be a dictionary"),
+        ({"atom_lib": [1, 2, 3]}, TypeError, "atom_lib must be a dictionary"),
         (
-            {"atom_lib": {"Si": 1, "H": 3}},
+            {"atom_lib": {"Si": 1, "H": 3}, "masses": {"Si": 28.085, "H": 1.008}},
             ValueError,
             "do not match those in atom_lib",
         ),
@@ -64,6 +65,11 @@ def test_sample_initialization_with_system_yaml():
         ),
         (
             {"start_end_nthframe": (4, 2, 1)},
+            ValueError,
+            "Invalid start_end frame range",
+        ),
+        (
+            {"start_end_nthframe": (0, 10, 0)},
             ValueError,
             "Invalid start_end frame range",
         ),
@@ -184,15 +190,19 @@ def test_sample_sampling_serial(
         )
 
 
-# System dependent tests
-# def test_sample_ovito_conflicts(tmp_path):
-#     warnings.filterwarnings("ignore", message=".*OVITO.*PyPI")
-#     import ovito
+@pytest.mark.parametrize("is_parallel", [False, True])
+def test_sample_every_nth_frame(tmp_path, is_parallel):
+    warnings.filterwarnings("ignore", message=".*OVITO.*PyPI")
+    sampler = Sample(
+        atom_lib=atom_lib,
+        masses=masses,
+        trajectory_file=traj_file,
+        bond_file=bond_file,
+        start_end_nthframe=(0, 10, 2),  # frames 0, 2, 4, 6, 8, 10
+    )
+    name_out = (tmp_path / "density_time").as_posix()
+    sampler.add_density_sampling(name_out, atoms=[{"atom": "O"}], dimension="Time")
+    sampler.sample(is_parallel=is_parallel, num_cores=3)
 
-#     with pytest.raises(RuntimeError):
-#         sampler = Sample(
-#             atom_lib=atom_lib,
-#             masses=masses,
-#             trajectory_file=traj_file,
-#             bond_file=bond_file,
-#         )
+    data = load_object(name_out + ".obj")
+    assert data["O"]["densities"].shape == (6,)

@@ -28,10 +28,6 @@ sampler = Sample(
 - `system` (optional) points to a `pore.yml` describing a pore, required for the `"Pore"`/`"Reservoir"`/`"Wall"` [regions](regions.md) and for `"Pore1D"`/`"Pore2D"` density sampling.
 - `start_end_nthframe=(start, end, nth)` (optional, default `(0, -1, 1)`) restricts sampling to a frame range, `end=-1` meaning the last frame, and samples every `nth` frame.
 
-```{note}
-Do not `import ovito` yourself before creating a `Sample` instance. If your platform only supports the `fork` multiprocessing start method (see [Execution](#execution) below), an already-imported `ovito` module in the main process will raise an error when `sample()` tries to start subprocesses.
-```
-
 ## Registering samplers
 
 Calling any `add_*_sampling(...)` method adds the sampler to the list of samplers to run.
@@ -72,7 +68,7 @@ sampler.sample(is_parallel=False)
 ```
 
 ```{note}
-Parallel execution uses `multiprocessing`, preferring the `forkserver` or `spawn`, and only falling back to `fork` if neither is available. `fork` brings a risk of deadlocks if the `ovito` module is already imported or any pre defined object is not picklable. 
+Parallel execution uses `multiprocessing` with the `spawn` start method. Each worker process imports your script, so protect its entry point with `if __name__ == "__main__":`, and make custom `region` functions module-level functions (lambdas cannot be sent to the workers).
 ```
 
 (output-files)=
