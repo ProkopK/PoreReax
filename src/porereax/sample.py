@@ -13,11 +13,12 @@ import itertools
 import logging
 import multiprocessing as mp
 import os
-from typing import Literal
+from collections.abc import Sequence
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from ovito.data import BondsEnumerator
+from ovito.data import BondsEnumerator, DataCollection
 from ovito.io import import_file
 from ovito.modifiers import LoadTrajectoryModifier
 from ovito.pipeline import Pipeline
@@ -25,19 +26,29 @@ from ovito.pipeline import Pipeline
 from porereax.angle import AngleSampler
 from porereax.bond_length import BondLengthSampler
 from porereax.charge import ChargeSampler
-from porereax.density import BondDensitySampler, DensitySampler, ReactionSampler
+from porereax.density import (
+    BondDensitySampler,
+    DensitySampler,
+    Dimension,
+    ReactionSampler,
+)
 from porereax.meta_sampler import BondSampler, Sampler
 from porereax.molecule_structure import MoleculeStructureSampler
 from porereax.rdf import RdfSampler
 from porereax.regions import Region
-from porereax.utils import _neighbor_atoms_excluding, read_pore_yml
+from porereax.utils import StrPath, _neighbor_atoms_excluding, read_pore_yml
 
 logger = logging.getLogger(__name__)
 
 
 def _matches_bond_spec(
-    neighbor_atoms, atom_types, specs, bond_topology, bond_enum, parent_atom
-):
+    neighbor_atoms: np.ndarray,
+    atom_types: np.ndarray,
+    specs: list[dict],
+    bond_topology: np.ndarray,
+    bond_enum: BondsEnumerator,
+    parent_atom: int,
+) -> bool:
     """
     Check whether the bonded neighbours of an atom can be matched, one-to-one,
     to a list of required nested bonding-environment specs.
@@ -80,8 +91,13 @@ def _matches_bond_spec(
 
 
 def _matches_single_spec(
-    neighbor, spec, atom_types, bond_topology, bond_enum, parent_atom
-):
+    neighbor: int,
+    spec: dict,
+    atom_types: np.ndarray,
+    bond_topology: np.ndarray,
+    bond_enum: BondsEnumerator,
+    parent_atom: int,
+) -> bool:
     """
     Check whether one bonded neighbour satisfies one required nested spec.
 
@@ -129,7 +145,7 @@ def _matches_single_spec(
     return True
 
 
-def _validate_atom_lib(atom_lib):
+def _validate_atom_lib(atom_lib: dict[str, int]) -> None:
     """
     Raise if `atom_lib` is not a one-to-one dict of atom names to type IDs.
     """
@@ -141,7 +157,7 @@ def _validate_atom_lib(atom_lib):
         )
 
 
-def _validate_masses(masses, atom_lib):
+def _validate_masses(masses: dict[str, float], atom_lib: dict[str, int]) -> None:
     """
     Raise if `masses` is not a dict with exactly the atom names of `atom_lib`.
     """
@@ -151,15 +167,15 @@ def _validate_masses(masses, atom_lib):
         raise ValueError("masses keys must match atom_lib keys.")
 
 
-def _load_pipeline(trajectory_file, bond_file) -> Pipeline:
+def _load_pipeline(trajectory_file: StrPath, bond_file: StrPath | None) -> Pipeline:
     """
     Create an OVITO pipeline for a LAMMPS trajectory and an optional bond file.
 
     Parameters
     ----------
-    trajectory_file : str
+    trajectory_file : str or os.PathLike
         Path to the trajectory file.
-    bond_file : str or None
+    bond_file : str or os.PathLike or None
         Path to the ReaxFF bond file, loaded on top of the trajectory.
 
     Returns
@@ -179,7 +195,7 @@ def _load_pipeline(trajectory_file, bond_file) -> Pipeline:
     return pipeline
 
 
-def _validate_trajectory(frame, atom_lib):
+def _validate_trajectory(frame: DataCollection, atom_lib: dict[str, int]) -> None:
     """
     Raise if `frame` has no particles, no bonds, or atom types missing from
     `atom_lib`.
@@ -208,7 +224,7 @@ def _validate_trajectory(frame, atom_lib):
         )
 
 
-def _select_frames(start_end_nthframe, num_frames) -> range:
+def _select_frames(start_end_nthframe: tuple[int, int, int], num_frames: int) -> range:
     """
     Validate `(start, end, nth)` against the trajectory length and return the
     indices of the frames to sample. An `end` of -1 means the last frame.
@@ -235,7 +251,7 @@ def _select_frames(start_end_nthframe, num_frames) -> range:
     return range(start, last + 1, nth)
 
 
-def _resolve_num_cores(num_cores, num_frames) -> int:
+def _resolve_num_cores(num_cores: int, num_frames: int) -> int:
     """
     Return how many worker processes to use: the requested `num_cores` if it
     fits, otherwise the maximum available (respecting cluster job limits and
@@ -284,13 +300,13 @@ class Sample:
 
     def __init__(
         self,
-        atom_lib: dict,
-        masses: dict,
-        trajectory_file: str,
-        bond_file: str | None = None,
-        system: str | None = None,
+        atom_lib: dict[str, int],
+        masses: dict[str, float],
+        trajectory_file: StrPath,
+        bond_file: StrPath | None = None,
+        system: StrPath | None = None,
         start_end_nthframe: tuple[int, int, int] = (0, -1, 1),
-    ):
+    ) -> None:
         """
         Initialise Sample instance.
 
@@ -300,11 +316,11 @@ class Sample:
             Library mapping atom names to types.
         masses : dict
             Dictionary mapping atom names to their masses.
-        trajectory_file : str
+        trajectory_file : str or os.PathLike
             Path to the trajectory file.
-        bond_file : str, optional
+        bond_file : str or os.PathLike, optional
             Path to the bond file.
-        system : str, optional
+        system : str or os.PathLike, optional
             Path to a pore YAML file describing the system geometry. Required
             for the 'Pore1D' and 'Pore2D' density dimensions.
         start_end_nthframe : tuple, optional
@@ -327,7 +343,7 @@ class Sample:
         self.name_to_type = atom_lib
         self.type_to_name = {v: k for k, v in atom_lib.items()}
         self.masses = masses
-        self.frames = _select_frames(start_end_nthframe, num_frames)
+        self.frames: Sequence[int] = _select_frames(start_end_nthframe, num_frames)
         self.num_particles = first_frame.particles.count
         self.box = np.diagonal(first_frame.cell.matrix)
         self.system_properties = read_pore_yml(system) if system else None
@@ -335,13 +351,13 @@ class Sample:
         # (SamplerClass, constructor kwargs) per add_*_sampling call
         self.sampler_inputs: list[tuple[type[Sampler], dict]] = []
         self.samplers: list[Sampler] = []
-        self.molecules = {}
-        self.bonds = {}
+        self.molecules: dict[str, dict] = {}
+        self.bonds: dict[str, dict] = {}
 
     # --------------------------- Add Sampler Methods ---------------------------
     def add_molecule_structure_sampling(
         self, name_out: str, region: Region = "Box", steps: int = 1
-    ):
+    ) -> None:
         """
         Add sampling for molecule structures to analyse the bonding of atoms
         and identify substructures.
@@ -374,8 +390,8 @@ class Sample:
         name_out: str,
         atoms: list[dict],
         region: Region = "Box",
-        range=(-2.0, 2.0),
-    ):
+        range: tuple[float, float] = (-2.0, 2.0),
+    ) -> None:
         """
         Add sampling for charge distribution of the central atom in the
         specified atom structures.
@@ -415,12 +431,12 @@ class Sample:
         self,
         name_out: str,
         atoms: list[dict],
-        dimension: str,
+        dimension: Dimension,
         region: Region = "Box",
-        num_bins=200,
-        direction="z",
+        num_bins: int = 200,
+        direction: str = "z",
         conditions: dict | None = None,
-    ):
+    ) -> None:
         """
         Add sampling for time or position density distribution of the
         specified atom structures. For positional sampling the position of
@@ -490,9 +506,9 @@ class Sample:
         name_out: str,
         atoms: list[dict],
         region: Region = "Box",
-        num_bins=180,
-        angle="all",
-    ):
+        num_bins: int = 180,
+        angle: str = "all",
+    ) -> None:
         """
         Add sampling for angle distribution of the specified atom structures.
         The angle is defined by the central atom and its bonded atoms.
@@ -540,12 +556,12 @@ class Sample:
         self,
         name_out: str,
         bonds: list[dict],
-        dimension: str,
+        dimension: Dimension,
         region: Region = "Box",
-        num_bins=200,
-        direction="z",
+        num_bins: int = 200,
+        direction: str = "z",
         conditions: dict | None = None,
-    ):
+    ) -> None:
         """
         Add sampling for time or position density distribution of the
         specified bonds. For positional sampling the position of the bond
@@ -617,9 +633,9 @@ class Sample:
         bonds: list[dict],
         dimension: Literal["Bond Length", "Bond Order"] = "Bond Length",
         region: Region = "Box",
-        num_bins=200,
-        range=(0.0, 3.0),
-    ):
+        num_bins: int = 200,
+        range: tuple[float, float] = (0.0, 3.0),
+    ) -> None:
         """
         Add sampling for bond length or bond order distribution of the specified bonds.
 
@@ -670,9 +686,9 @@ class Sample:
         name_out: str,
         pairs: list[tuple[dict, dict]],
         region: Region = "Box",
-        num_bins=200,
-        r_max=7.0,
-    ):
+        num_bins: int = 200,
+        r_max: float = 7.0,
+    ) -> None:
         """
         Add sampling for radial distribution function (RDF) of the specified atom pairs.
 
@@ -713,13 +729,13 @@ class Sample:
     def add_reaction_sampling(
         self,
         name_out: str,
-        reactions: list[tuple],
-        dimension: str,
+        reactions: list[tuple[dict | None, dict | None]],
+        dimension: Dimension,
         region: Region = "Box",
-        num_bins=200,
-        direction="z",
-        position="center",
-    ):
+        num_bins: int = 200,
+        direction: str = "z",
+        position: Literal["center", "reactant", "product"] = "center",
+    ) -> None:
         """
         Add sampling for reaction events of the specified reactions.
 
@@ -805,7 +821,7 @@ class Sample:
         else:
             return positions
 
-    def _init_samplers(self, process_id):
+    def _init_samplers(self, process_id: int) -> None:
         """
         Create one instance of every registered sampler and collect the
         molecules and bonds they need identified in each frame.
@@ -818,7 +834,7 @@ class Sample:
             Process ID the samplers write their partial results for, -1 for
             the main process.
         """
-        common_kwargs = {
+        common_kwargs: dict[str, Any] = {
             "process_id": process_id,
             "atom_lib": self.name_to_type,
             "masses": self.masses,
@@ -836,7 +852,7 @@ class Sample:
             self.molecules.update(sampler.get_mols())
             self.samplers.append(sampler)
 
-    def __getstate__(self):
+    def __getstate__(self) -> dict[str, Any]:
         """
         Return the state pickled for worker processes.
 
@@ -893,7 +909,7 @@ class Sample:
         for sampler in self.samplers:
             sampler.join_samplers(num_cores=num_cores)
 
-    def _sample_chunk(self, process_id, frames):
+    def _sample_chunk(self, process_id: int, frames: list[int]) -> None:
         """
         Sample `frames` in a worker process with samplers of its own.
 
@@ -910,7 +926,9 @@ class Sample:
         self._init_samplers(process_id)
         self._sample_frames()
 
-    def _group_molecules_by_atom_type(self):
+    def _group_molecules_by_atom_type(
+        self,
+    ) -> dict[int, list[tuple[str, list[list[int]] | None, list[dict] | None]]]:
         """
         Group registered molecule identifiers by their central atom type.
 
@@ -946,7 +964,9 @@ class Sample:
             molecules_per_atom_type[atom_type] = candidates
         return molecules_per_atom_type
 
-    def _init_molecule_arrays(self):
+    def _init_molecule_arrays(
+        self,
+    ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
         """
         Allocate the per-molecule arrays that are reused (and reset every frame)
         while identifying molecules.
@@ -972,12 +992,12 @@ class Sample:
 
     def _identify_molecules(
         self,
-        molecule_mask,
-        molecule_bond_atoms,
-        atom_types,
-        bond_topology,
-        bond_enum,
-    ):
+        molecule_mask: dict[str, np.ndarray],
+        molecule_bond_atoms: dict[str, np.ndarray],
+        atom_types: np.ndarray,
+        bond_topology: np.ndarray,
+        bond_enum: BondsEnumerator,
+    ) -> None:
         """
         Update molecule_mask and molecule_bond_atoms in place for the current frame.
 
@@ -1034,8 +1054,13 @@ class Sample:
                     molecule_bond_atoms[identifier][atom] = other_atoms
 
     def _identify_bonds(
-        self, bond_mask, bond_count, bond_topology, atom_types, molecule_mask
-    ):
+        self,
+        bond_mask: dict[str, np.ndarray],
+        bond_count: int,
+        bond_topology: np.ndarray,
+        atom_types: np.ndarray,
+        molecule_mask: dict[str, np.ndarray],
+    ) -> None:
         """
         Rebuild bond_mask in place for the current frame.
 
@@ -1077,7 +1102,7 @@ class Sample:
                 if molecule_mask[mol_A][atom_in_A] and molecule_mask[mol_B][atom_in_B]:
                     bond_mask[identifier][bond_id] = True
 
-    def _sample_frames(self):
+    def _sample_frames(self) -> None:
         """
         Run every sampler over `self.frames` and save each sampler's result.
         """
@@ -1086,7 +1111,7 @@ class Sample:
         # Initialize molecule and bond data structures
         self._molecules_per_atom_type = self._group_molecules_by_atom_type()
         molecule_mask, molecule_bond_atoms = self._init_molecule_arrays()
-        bond_mask = {}
+        bond_mask: dict[str, np.ndarray] = {}
 
         # Loop over frames
         for frame_id, frame_idx in enumerate(self.frames):

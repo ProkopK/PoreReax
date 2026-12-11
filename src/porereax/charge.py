@@ -6,6 +6,7 @@ specified atom structures.
 """
 
 import numpy as np
+from ovito.data import BondsEnumerator, DataCollection
 
 from porereax.meta_sampler import _ATOM_SAMPLER_INIT_PARAMS, AtomSampler
 from porereax.regions import Region
@@ -27,17 +28,17 @@ class ChargeSampler(AtomSampler):
     def __init__(
         self,
         name_out: str,
-        atoms: list,
+        atoms: list[dict],
         dimension: str,
         region: Region,
         process_id: int,
-        atom_lib: dict,
-        masses: dict,
+        atom_lib: dict[str, int],
+        masses: dict[str, float],
         num_frames: int,
         box: np.ndarray,
         system_properties: dict | None,
-        range: tuple,
-    ):
+        range: tuple[float, float],
+    ) -> None:
         valid_dimensions = ["Histogram"]
         if not isinstance(dimension, str) or dimension not in valid_dimensions:
             raise ValueError(f"ChargeSampler does not support dimension {dimension}")
@@ -89,13 +90,13 @@ class ChargeSampler(AtomSampler):
     def sample(
         self,
         frame_id: int,
-        molecule_mask: dict,
-        molecule_bond_atoms: dict,
-        bond_mask: dict,
-        frame: object,
-        bond_enum: object,
+        molecule_mask: dict[str, np.ndarray],
+        molecule_bond_atoms: dict[str, np.ndarray],
+        bond_mask: dict[str, np.ndarray],
+        frame: DataCollection,
+        bond_enum: BondsEnumerator,
         positions_transformed: np.ndarray,
-    ):
+    ) -> None:
         charges = (
             frame.particles.get("Charge").array
             if "Charge" in frame.particles

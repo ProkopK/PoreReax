@@ -6,13 +6,21 @@ environments of all atomtypes and reveal the atom structures.
 """
 
 import numpy as np
+from ovito.data import BondsEnumerator, DataCollection
 
 from porereax.meta_sampler import _NAME_OUT_PARAM, _SAMPLER_INIT_PARAMS, Sampler
 from porereax.regions import Region
 from porereax.utils import Substitution, _neighbor_atoms_excluding, save_object
 
 
-def _build_structure_key(node, parent, remaining, atom_types, bond_topology, bond_enum):
+def _build_structure_key(
+    node: int,
+    parent: int | None,
+    remaining: int,
+    atom_types: np.ndarray,
+    bond_topology: np.ndarray,
+    bond_enum: BondsEnumerator,
+) -> tuple:
     """
     Recursively build a hashable, sortable key describing the bonding
     environment out to `remaining` steps from `node` (excluding the edge back
@@ -54,7 +62,9 @@ def _build_structure_key(node, parent, remaining, atom_types, bond_topology, bon
     )
 
 
-def _structure_key_to_string(key, type_to_name, remaining):
+def _structure_key_to_string(
+    key: tuple, type_to_name: dict[int, str], remaining: int
+) -> str:
     """
     Convert a nested structure key (see :func:`_build_structure_key`) into
     a human-readable identifier, e.g. ``"Si(O+O)+H()"``.
@@ -103,13 +113,13 @@ class MoleculeStructureSampler(Sampler):
         dimension: str,
         region: Region,
         process_id: int,
-        atom_lib: dict,
-        masses: dict,
+        atom_lib: dict[str, int],
+        masses: dict[str, float],
         num_frames: int,
         box: np.ndarray,
         system_properties: dict | None,
         steps: int = 1,
-    ):
+    ) -> None:
         valid_dimensions = ["MoleculeStructure"]
         if not isinstance(dimension, str) or dimension not in valid_dimensions:
             raise ValueError(
@@ -143,13 +153,13 @@ class MoleculeStructureSampler(Sampler):
     def sample(
         self,
         frame_id: int,
-        molecule_mask: dict,
-        molecule_bond_atoms: dict,
-        bond_mask: dict,
-        frame: object,
-        bond_enum: object,
+        molecule_mask: dict[str, np.ndarray],
+        molecule_bond_atoms: dict[str, np.ndarray],
+        bond_mask: dict[str, np.ndarray],
+        frame: DataCollection,
+        bond_enum: BondsEnumerator,
         positions_transformed: np.ndarray,
-    ):
+    ) -> None:
         atom_types = frame.particles.particle_types.array
         bond_topology = frame.particles.bonds.topology.array
         positions = frame.particles.positions.array

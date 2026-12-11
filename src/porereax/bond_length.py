@@ -6,6 +6,7 @@ histograms (in Angstroms) or ReaxFF bond order histograms for specified bonds.
 """
 
 import numpy as np
+from ovito.data import BondsEnumerator, DataCollection
 
 import porereax.utils as utils
 from porereax.meta_sampler import _BOND_SAMPLER_INIT_PARAMS, BondSampler
@@ -30,18 +31,18 @@ class BondLengthSampler(BondSampler):
     def __init__(
         self,
         name_out: str,
-        bonds: list,
+        bonds: list[dict],
         dimension: str,
         region: Region,
         process_id: int,
-        atom_lib: dict,
-        masses: dict,
+        atom_lib: dict[str, int],
+        masses: dict[str, float],
         num_frames: int,
         box: np.ndarray,
         system_properties: dict | None,
         num_bins: int,
-        range: tuple,
-    ):
+        range: tuple[float, float],
+    ) -> None:
         valid_dimensions = ["Bond Length", "Bond Order"]
         if not isinstance(dimension, str) or dimension not in valid_dimensions:
             raise ValueError(
@@ -96,13 +97,13 @@ class BondLengthSampler(BondSampler):
     def sample(
         self,
         frame_id: int,
-        molecule_mask: dict,
-        molecule_bond_atoms: dict,
-        bond_mask: dict,
-        frame: object,
-        bond_enum: object,
+        molecule_mask: dict[str, np.ndarray],
+        molecule_bond_atoms: dict[str, np.ndarray],
+        bond_mask: dict[str, np.ndarray],
+        frame: DataCollection,
+        bond_enum: BondsEnumerator,
         positions_transformed: np.ndarray,
-    ):
+    ) -> None:
         bond_topology = frame.particles.bonds.topology.array
         positions = frame.particles.positions.array
         position_mask = self._region(positions)

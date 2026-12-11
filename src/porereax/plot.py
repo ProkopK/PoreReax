@@ -14,9 +14,10 @@ from matplotlib.figure import Figure
 
 import porereax.utils as utils
 from porereax.regions import PORE_ENTRY_LENGTH
+from porereax.utils import StrPath
 
 
-def _safe_inverse(count) -> float:
+def _safe_inverse(count: float) -> float:
     """Return 1 / count, or 1 if there is nothing to normalise (count is zero)."""
     return 1 / count if count else 1
 
@@ -118,7 +119,7 @@ def _plot_one_line(
     std_data: np.ndarray | None = None,
     mean_data: float | None = None,
     mean_std: float | None = None,
-):
+) -> None:
     """
     Plot a histogram curve on the given axis.
 
@@ -165,7 +166,7 @@ def _plot_one_line(
 
 def _plot_parameters(
     input_params: dict, data: dict, identifier: str, mean: bool, density: bool
-):
+) -> tuple[str, str, float, bool, bool]:
     """
     Determine the appropriate x and y labels, density normalisation, and flags
     for mean and density based on the sampler type and dimension.
@@ -254,13 +255,13 @@ def _plot_hist(
     axis: Axes,
     data: dict,
     input_params: dict,
-    identifiers: list,
-    colors: list,
+    identifiers: list[str],
+    colors: list[str],
     std: bool,
     mean: bool,
     density: bool,
     plot_kwargs: dict,
-):
+) -> None:
     """
     Plot histograms for the given identifiers on the provided axis.
 
@@ -320,7 +321,7 @@ def _plot_2d(
     transpose: bool,
     density: bool,
     plot_kwargs: dict,
-):
+) -> None:
     """
     Plot 2D density data for the given identifier on the provided axis.
 
@@ -384,8 +385,13 @@ def _plot_2d(
 
 
 def _plot_time(
-    axis: Axes, data: dict, identifiers: list, colors: list, dt: int, plot_kwargs: dict
-):
+    axis: Axes,
+    data: dict,
+    identifiers: list[str],
+    colors: list[str],
+    dt: float,
+    plot_kwargs: dict,
+) -> None:
     """
     Plot time series data for the given identifiers on the provided axis.
 
@@ -399,7 +405,7 @@ def _plot_time(
         List of identifiers to plot.
     colors : list
         List of colors to use for plotting.
-    dt : int
+    dt : float
         Time step in femtoseconds for time series plots.
     plot_kwargs : dict
         Additional keyword arguments for the plot function.
@@ -421,7 +427,7 @@ def _plot_time(
     axis.set_ylabel("Counts per Frame")
 
 
-def _plot_mol_structure(axis: Axes, data: dict, identifier: str):
+def _plot_mol_structure(axis: Axes, data: dict, identifier: str) -> None:
     """
     Plot molecule structure counts for the given identifier on the provided axis.
 
@@ -446,14 +452,14 @@ def _plot_mol_structure(axis: Axes, data: dict, identifier: str):
 
 
 def plot_data(
-    link_data: str,
+    link_data: StrPath,
     axis: Axes | None = None,
-    identifiers: list | None = None,
+    identifiers: list[str] | None = None,
     colors: list[str] | None = None,
     std: bool = False,
     mean: bool = False,
     density: bool = False,
-    dt: int = 50,
+    dt: float = 50,
     transpose: bool = False,
     plot_kwargs_1d: dict | None = None,
     plot_kwargs_2d: dict | None = None,
@@ -465,7 +471,7 @@ def plot_data(
 
     Parameters
     ----------
-    link_data : str
+    link_data : str or os.PathLike
         Path to the data file created by a sampler instance.
     axis : matplotlib.axes.Axes, optional
         Axis to plot on. If None, a new figure and axis will be created
@@ -482,7 +488,7 @@ def plot_data(
         Whether to plot mean values as vertical lines (default is False).
     density : bool, optional
         Whether to normalise histograms to density (default is False).
-    dt : int, optional
+    dt : float, optional
         Time step in femtoseconds for time series plots (default is 50).
     transpose : bool, optional
         Whether to transpose the axes for 2D density plots (default is False).

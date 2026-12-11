@@ -26,6 +26,7 @@ All samplers support multiple dimensions for density sampling:
 from typing import Literal
 
 import numpy as np
+from ovito.data import BondsEnumerator, DataCollection
 from scipy.sparse import coo_matrix
 
 import porereax.utils as utils
@@ -55,14 +56,14 @@ direction : str
 type Dimension = Literal["Cartesian1D", "Cartesian2D", "Time", "Pore1D", "Pore2D"]
 
 
-def _validate_dimension(dimension: Dimension, sampler_name: str):
+def _validate_dimension(dimension: Dimension, sampler_name: str) -> None:
     """Validate the dimension parameter."""
     valid_dimensions = {"Cartesian1D", "Cartesian2D", "Time", "Pore1D", "Pore2D"}
     if not isinstance(dimension, str) or dimension not in valid_dimensions:
         raise ValueError(f"{sampler_name} does not support dimension {dimension}")
 
 
-def _validate_num_bins(num_bins: int, sampler_name: str):
+def _validate_num_bins(num_bins: int, sampler_name: str) -> None:
     """Validate the num_bins parameter."""
     if not isinstance(num_bins, (int)) or num_bins <= 0:
         raise ValueError(
@@ -70,7 +71,7 @@ def _validate_num_bins(num_bins: int, sampler_name: str):
         )
 
 
-def _validate_conditions(conditions: dict, sampler_name: str):
+def _validate_conditions(conditions: dict, sampler_name: str) -> None:
     """Validate the conditions parameter."""
     if not isinstance(conditions, dict):
         raise ValueError(
@@ -78,7 +79,9 @@ def _validate_conditions(conditions: dict, sampler_name: str):
         )
 
 
-def _validate_condition_range(conditions: dict, condition_name: str, sampler_name: str):
+def _validate_condition_range(
+    conditions: dict, condition_name: str, sampler_name: str
+) -> None:
     """Validate a specific condition range (Charge, Angle, Bond Length)."""
     if condition_name in conditions:
         cond = conditions[condition_name]
@@ -98,7 +101,7 @@ def _setup_data_structure(
     box: np.ndarray,
     sampler_name: str,
     system_properties: dict | None,
-):
+) -> dict:
     """
     Setup the data structure for a given dimension.
 
@@ -202,7 +205,7 @@ def _setup_data_structure(
 
 def _record_density(
     data: dict, dimension: Dimension, positions: np.ndarray, frame: int
-):
+) -> None:
     """
     Record density data for the current frame.
 
@@ -342,19 +345,19 @@ class DensitySampler(AtomSampler):
     def __init__(
         self,
         name_out: str,
-        atoms: list,
+        atoms: list[dict],
         dimension: Dimension,
         region: Region,
         process_id: int,
-        atom_lib: dict,
-        masses: dict,
+        atom_lib: dict[str, int],
+        masses: dict[str, float],
         num_frames: int,
         box: np.ndarray,
         system_properties: dict | None,
         num_bins: int,
         direction: str,
         conditions: dict | None = None,
-    ):
+    ) -> None:
         conditions = conditions if conditions is not None else {}
         # Validate parameters
         _validate_dimension(dimension, "DensitySampler")
@@ -401,13 +404,13 @@ class DensitySampler(AtomSampler):
     def sample(
         self,
         frame_id: int,
-        molecule_mask: dict,
-        molecule_bond_atoms: dict,
-        bond_mask: dict,
-        frame: object,
-        bond_enum: object,
+        molecule_mask: dict[str, np.ndarray],
+        molecule_bond_atoms: dict[str, np.ndarray],
+        bond_mask: dict[str, np.ndarray],
+        frame: DataCollection,
+        bond_enum: BondsEnumerator,
         positions_transformed: np.ndarray,
-    ):
+    ) -> None:
         positions = frame.particles.positions.array
         position_mask = self._region(positions)
         for identifier in self._molecules:
@@ -445,7 +448,7 @@ class DensitySampler(AtomSampler):
 
     def _get_atom_angles(
         self, atom_indices: np.ndarray, positions: np.ndarray, bonded_atoms: np.ndarray
-    ):
+    ) -> np.ndarray:
         """
         Calculate angles for atoms based on their bonded neighbors.
 
@@ -514,19 +517,19 @@ class BondDensitySampler(BondSampler):
     def __init__(
         self,
         name_out: str,
-        bonds: list,
+        bonds: list[dict],
         dimension: Dimension,
         region: Region,
         process_id: int,
-        atom_lib: dict,
-        masses: dict,
+        atom_lib: dict[str, int],
+        masses: dict[str, float],
         num_frames: int,
         box: np.ndarray,
         system_properties: dict | None,
         num_bins: int,
         direction: str,
         conditions: dict | None = None,
-    ):
+    ) -> None:
         conditions = conditions if conditions is not None else {}
         # Validate parameters
         _validate_dimension(dimension, "BondDensitySampler")
@@ -572,13 +575,13 @@ class BondDensitySampler(BondSampler):
     def sample(
         self,
         frame_id: int,
-        molecule_mask: dict,
-        molecule_bond_atoms: dict,
-        bond_mask: dict,
-        frame: object,
-        bond_enum: object,
+        molecule_mask: dict[str, np.ndarray],
+        molecule_bond_atoms: dict[str, np.ndarray],
+        bond_mask: dict[str, np.ndarray],
+        frame: DataCollection,
+        bond_enum: BondsEnumerator,
         positions_transformed: np.ndarray,
-    ):
+    ) -> None:
         bond_topology = frame.particles.bonds.topology.array
         positions = frame.particles.positions.array
 
@@ -649,19 +652,19 @@ class ReactionSampler(AtomSampler):
     def __init__(
         self,
         name_out: str,
-        reactions: list,
+        reactions: list[tuple[dict | None, dict | None]],
         dimension: Dimension,
         region: Region,
         process_id: int,
-        atom_lib: dict,
-        masses: dict,
+        atom_lib: dict[str, int],
+        masses: dict[str, float],
         num_frames: int,
         box: np.ndarray,
         system_properties: dict | None,
         num_bins: int,
         direction: str,
         position: Literal["center", "reactant", "product"],
-    ):
+    ) -> None:
         # Validate parameters
         _validate_dimension(dimension, "ReactionSampler")
         _validate_num_bins(num_bins, "ReactionSampler")
@@ -708,7 +711,7 @@ class ReactionSampler(AtomSampler):
         )
 
         # Build reaction identifiers and setup data structures for each reaction
-        self._reactions = {}
+        self._reactions: dict[str, tuple[str, str]] = {}
         for reaction in reactions:
             reactant, product = reaction
             identifier_reactant = (
@@ -745,23 +748,23 @@ class ReactionSampler(AtomSampler):
                 self._system_properties,
             )
         self._input["reactions"] = self._reactions
-        self._pre_positions = None
-        self._cur_positions = None
-        self._pre_molecule_mask = None
-        self._cur_molecule_mask = None
-        self._pre_bonds = None
-        self._cur_bonds = None
+        self._pre_positions: np.ndarray | None = None
+        self._cur_positions: np.ndarray | None = None
+        self._pre_molecule_mask: dict[str, np.ndarray] | None = None
+        self._cur_molecule_mask: dict[str, np.ndarray] | None = None
+        self._pre_bonds: coo_matrix | None = None
+        self._cur_bonds: coo_matrix | None = None
 
     def sample(
         self,
         frame_id: int,
-        molecule_mask: dict,
-        molecule_bond_atoms: dict,
-        bond_mask: dict,
-        frame: object,
-        bond_enum: object,
+        molecule_mask: dict[str, np.ndarray],
+        molecule_bond_atoms: dict[str, np.ndarray],
+        bond_mask: dict[str, np.ndarray],
+        frame: DataCollection,
+        bond_enum: BondsEnumerator,
         positions_transformed: np.ndarray,
-    ):
+    ) -> None:
         cur_topology = frame.particles.bonds.topology.array
 
         self._pre_positions = self._cur_positions

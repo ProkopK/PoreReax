@@ -6,7 +6,7 @@ specified atom pairs.
 """
 
 import numpy as np
-from ovito.data import CutoffNeighborFinder
+from ovito.data import BondsEnumerator, CutoffNeighborFinder, DataCollection
 
 from porereax.meta_sampler import (
     _NAME_OUT_PARAM,
@@ -41,18 +41,18 @@ class RdfSampler(AtomSampler):
     def __init__(
         self,
         name_out: str,
-        pairs: list,
+        pairs: list[tuple[dict, dict]],
         dimension: str,
         region: Region,
         process_id: int,
-        atom_lib: dict,
-        masses: dict,
+        atom_lib: dict[str, int],
+        masses: dict[str, float],
         num_frames: int,
         box: np.ndarray,
         system_properties: dict | None,
         num_bins: int,
         r_max: float,
-    ):
+    ) -> None:
         if not isinstance(num_bins, (int)) or num_bins <= 0:
             raise ValueError(
                 "RdfSampler requires a positive integer 'num_bins' parameter."
@@ -91,7 +91,7 @@ class RdfSampler(AtomSampler):
         )
 
         # Build pair identifiers and setup data structures for each pair
-        self._pairs = {}
+        self._pairs: dict[str, tuple[str, str]] = {}
         for pair in pairs:
             pair_A, pair_B = pair
             identifier_A = _build_mol_dictionary(
@@ -118,13 +118,13 @@ class RdfSampler(AtomSampler):
     def sample(
         self,
         frame_id: int,
-        molecule_mask: dict,
-        molecule_bond_atoms: dict,
-        bond_mask: dict,
-        frame: object,
-        bond_enum: object,
+        molecule_mask: dict[str, np.ndarray],
+        molecule_bond_atoms: dict[str, np.ndarray],
+        bond_mask: dict[str, np.ndarray],
+        frame: DataCollection,
+        bond_enum: BondsEnumerator,
         positions_transformed: np.ndarray,
-    ):
+    ) -> None:
         # Create CutoffNeighborFinder for efficient neighbor search
         finder = CutoffNeighborFinder(self._r_max, frame)
 

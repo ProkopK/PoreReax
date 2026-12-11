@@ -28,12 +28,16 @@ import os
 import shutil
 from collections.abc import Callable
 from importlib.resources import files
-from io import TextIOWrapper
+from typing import TextIO
 
 import numpy as np
 from jinja2 import Template
 
-from porereax.utils import read_pore_yml
+from porereax.utils import StrPath, read_pore_yml
+
+# Atom line of a .gro file as parsed by Simulate._line_mapper:
+# (res_id, res_name, atom_name, x, y, z, vx, vy, vz)
+type GroAtom = tuple[int, str, str, float, float, float, float, float, float]
 
 
 class Simulate:
@@ -54,11 +58,11 @@ class Simulate:
 
     def __init__(
         self,
-        gro_lib: dict,
-        gro_charges: dict,
-        atom_masses: dict,
-        structure_file: str | None = None,
-    ):
+        gro_lib: dict[str, str],
+        gro_charges: dict[str, float],
+        atom_masses: dict[str, float],
+        structure_file: StrPath | None = None,
+    ) -> None:
         """
         Initialise the Simulate object with atom mappings and structure file.
 
@@ -79,7 +83,7 @@ class Simulate:
             (values) in atomic mass units (amu). Must include masses for all
             atom types used in gro_lib.
             Example: {'Si': 28.085, 'O': 15.999, 'H': 1.008}
-        structure_file : str, optional
+        structure_file : str or os.PathLike, optional
             Path to the GROMACS structure file (.gro) to use as input. If
             None, the method will look for 'nvt.gro' in the parent
             directory's 'nvt' folder. Default is None.
@@ -105,7 +109,7 @@ class Simulate:
             self._structure_file = os.path.join(
                 os.path.split(self._path)[0], "nvt", "nvt.gro"
             )
-            self._system_file = os.path.join(
+            self._system_file: str | None = os.path.join(
                 os.path.split(self._path)[0], "_gro", "pore.yml"
             )
             if not os.path.isfile(self._system_file):
@@ -182,21 +186,21 @@ class Simulate:
             )
         self._atom_masses = atom_masses
 
-        self._job_file = None
-        self._submit_cmd = None
-        self._lammps_command = None
-        self._force_field = None
-        self._sim = []
-        self._image_dump = None
-        self._frozen_atoms = None
+        self._job_file: str | None = None
+        self._submit_cmd: str | None = None
+        self._lammps_command: str | None = None
+        self._force_field: str | None = None
+        self._sim: list[dict] = []
+        self._image_dump: list[dict] | None = None
+        self._frozen_atoms: dict[str, int] | None = None
         self._frozen_region = lambda x, y, z: False
 
     def set_job_file(
         self,
-        job_file: str | os.PathLike | None = None,
+        job_file: StrPath | None = None,
         submit_command: str | None = None,
         lammps_command: str | None = None,
-    ):
+    ) -> None:
         """
         Specify a custom job submission template file and command.
 
@@ -280,7 +284,7 @@ class Simulate:
         self._submit_cmd = s_command
         self._lammps_command = l_command
 
-    def set_force_field(self, force_field: str | os.PathLike):
+    def set_force_field(self, force_field: StrPath) -> None:
         """
         Specify a custom ReaxFF force field parameter file.
 
@@ -313,8 +317,8 @@ class Simulate:
         zoom: float = 1.5,
         image_width: int = 1200,
         image_height: int = 1200,
-        atom_colors: dict | None = None,
-        atom_sizes: dict | None = None,
+        atom_colors: dict[str, str] | None = None,
+        atom_sizes: dict[str, float] | None = None,
         map_by_charge: str | None = None,
         kwargs: str | None = None,
     ) -> None:
@@ -573,7 +577,7 @@ class Simulate:
             }
         )
 
-    def freeze_region(self, region: Callable[[float, float, float], bool]):
+    def freeze_region(self, region: Callable[[float, float, float], bool]) -> None:
         """
         Freeze atoms in a specified region of the simulation box.
 
@@ -613,7 +617,9 @@ class Simulate:
             self._name_to_type.update(dict(self._frozen_atoms.items()))
         self._frozen_region = region
 
-    def auto_freeze(self, reactive_radius: float = 10.0, reactive_z: float = 10.0):
+    def auto_freeze(
+        self, reactive_radius: float = 10.0, reactive_z: float = 10.0
+    ) -> None:
         """
         Automatically freeze some atoms of the pore structure and leave a
         reactive layer between frozen and solvent.
@@ -647,7 +653,7 @@ class Simulate:
             pore_center = pore_properties["center"]
             pore_range = pore_properties["range"]
 
-            def region(x, y, z):
+            def region(x: float, y: float, z: float) -> bool:
                 d = np.linalg.norm(np.array([x, y]) - np.array(pore_center[:2]))
                 return (
                     d > (pore_radius + reactive_radius)
@@ -662,7 +668,7 @@ class Simulate:
                 "Only cylindrical pores are supported for auto_freeze."
             )
 
-    def generate(self):
+    def generate(self) -> None:
         """
         Generate all simulation files and scripts.
 
@@ -799,7 +805,7 @@ class Simulate:
             )
             f.write(file_content)
 
-    def _line_mapper(self, line: str) -> tuple:
+    def _line_mapper(self, line: str) -> GroAtom:
         """
         Parse a line from a GROMACS structure file and extract atom information.
 
@@ -853,7 +859,7 @@ class Simulate:
         vz = float(line[60:68].strip()) / 100
         return res_id, res_name, atom_name, x, y, z, vx, vy, vz
 
-    def _read_gro_file(self) -> tuple:
+    def _read_gro_file(self) -> tuple[list[float], list[GroAtom]]:
         """
         Read and parse a GROMACS structure file.
 
@@ -891,7 +897,9 @@ class Simulate:
 
         return box_dims, gro_data
 
-    def _write_lammps_header(self, file: TextIOWrapper, num_atoms: int, box_dims: list):
+    def _write_lammps_header(
+        self, file: TextIO, num_atoms: int, box_dims: list[float]
+    ) -> None:
         """
         Write the header section of a LAMMPS data file.
 
@@ -927,7 +935,7 @@ class Simulate:
         for atom_name, mass in self._atom_masses.items():
             file.write(f"{self._name_to_type[atom_name]} {mass:8.3f}\n")
 
-    def _write_lammps_data(self, file: TextIOWrapper, gro_data: list):
+    def _write_lammps_data(self, file: TextIO, gro_data: list[GroAtom]) -> None:
         """
         Write the Atoms and Velocities sections of a LAMMPS data file.
 
@@ -986,7 +994,7 @@ class Simulate:
         for atom_type, count in atom_count.items():
             print(f"  Type {self._type_to_name[atom_type]}: {count} atoms")
 
-    def _create_input_file(self, out_path: str):
+    def _create_input_file(self, out_path: StrPath) -> None:
         """
         Create a complete LAMMPS data file from GROMACS structure file.
 
@@ -996,7 +1004,7 @@ class Simulate:
 
         Parameters
         ----------
-        out_path : str
+        out_path : str or os.PathLike
             Path where the output LAMMPS data file should be written.
 
         Notes
