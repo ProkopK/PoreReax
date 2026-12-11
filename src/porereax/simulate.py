@@ -255,7 +255,7 @@ class Simulate:
             f_path = self._job_file
         else:
             f_path = os.path.abspath(
-                files("porereax").joinpath("templates", "reax.job")
+                str(files("porereax").joinpath("templates", "reax.job"))
             )
 
         # Validate and set submit command
@@ -731,6 +731,7 @@ class Simulate:
             or self._lammps_command is None
         ):
             self.set_job_file(None, None, None)
+        assert self._job_file is not None and self._lammps_command is not None
 
         # Setup figure folder
         if self._image_dump is not None:
@@ -739,7 +740,7 @@ class Simulate:
         with open(self._job_file) as f:
             job_template = Template(f.read())
         run_template_path = os.path.abspath(
-            files("porereax").joinpath("templates", "run_n.lmp")
+            str(files("porereax").joinpath("templates", "run_n.lmp"))
         )
         with open(run_template_path) as f:
             lmp_step_template = Template(f.read())
@@ -793,7 +794,7 @@ class Simulate:
 
         # Create ana files
         ana_template_path = os.path.abspath(
-            files("porereax").joinpath("templates", "ana.py.j2")
+            str(files("porereax").joinpath("templates", "ana.py.j2"))
         )
         with open(ana_template_path) as f:
             ana_template = Template(f.read())
@@ -968,7 +969,7 @@ class Simulate:
         file.write("\nAtoms\n\n")
         for i, data in enumerate(gro_data, start=1):
             res_id, _, atom_name, x, y, z, _, _, _ = data
-            atom_type = self._name_to_type.get(self._gro_lib.get(atom_name))
+            atom_type = self._name_to_type.get(self._gro_lib.get(atom_name, ""))
             charge = self._gro_charges.get(atom_name)
             if atom_type is None:
                 raise ValueError(f"Atom name '{atom_name}' not found in gro_lib.")

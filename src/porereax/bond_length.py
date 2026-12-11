@@ -104,8 +104,8 @@ class BondLengthSampler(BondSampler):
         bond_enum: BondsEnumerator,
         positions_transformed: np.ndarray,
     ) -> None:
-        bond_topology = frame.particles.bonds.topology.array
-        positions = frame.particles.positions.array
+        bond_topology = np.asarray(frame.particles.bonds.topology)
+        positions = np.asarray(frame.particles.positions)
         position_mask = self._region(positions)
         for identifier in self._bonds:
             b_mask = (
@@ -130,7 +130,7 @@ class BondLengthSampler(BondSampler):
                 std = np.sum(bond_lengths**2)
             elif self._dimension == "Bond Order":
                 bond_orders = (
-                    frame.particles.bonds.get("Bond Order").array
+                    np.asarray(frame.particles.bonds["Bond Order"])
                     if "Bond Order" in frame.particles.bonds
                     else np.zeros(frame.particles.bonds.count)
                 )

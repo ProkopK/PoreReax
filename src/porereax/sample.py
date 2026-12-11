@@ -214,7 +214,7 @@ def _validate_trajectory(frame: DataCollection, atom_lib: dict[str, int]) -> Non
             "No bonds found. Ensure bond_file is provided or the "
             "trajectory contains bond data."
         )
-    type_set = {int(t) for t in frame.particles.particle_types.array}
+    type_set = {int(t) for t in np.asarray(frame.particles.particle_types)}
     atom_type_set = set(atom_lib.values())
     if not type_set <= atom_type_set:
         raise ValueError(
@@ -334,6 +334,7 @@ class Sample:
         first_frame = pipeline.compute(0)
         _validate_trajectory(first_frame, atom_lib)
 
+        assert pipeline.source is not None
         num_frames = pipeline.source.num_frames
         logger.info(
             f"Trajectory has {first_frame.particles.count} particles and "
@@ -345,7 +346,7 @@ class Sample:
         self.masses = masses
         self.frames: Sequence[int] = _select_frames(start_end_nthframe, num_frames)
         self.num_particles = first_frame.particles.count
-        self.box = np.diagonal(first_frame.cell.matrix)
+        self.box = np.diagonal(np.asarray(first_frame.cell))
         self.system_properties = read_pore_yml(system) if system else None
 
         # (SamplerClass, constructor kwargs) per add_*_sampling call
@@ -1117,9 +1118,9 @@ class Sample:
         for frame_id, frame_idx in enumerate(self.frames):
             logger.debug(f"Processing frame {frame_idx}...")
             frame = pipeline.compute(frame_idx)
-            atom_types = frame.particles.particle_types.array
+            atom_types = np.asarray(frame.particles.particle_types)
             bond_count = frame.particles.bonds.count
-            bond_topology = frame.particles.bonds.topology.array
+            bond_topology = np.asarray(frame.particles.bonds.topology)
             bond_enum = BondsEnumerator(frame.particles.bonds)
 
             # Identify molecules and bonds in the current frame
@@ -1137,7 +1138,7 @@ class Sample:
             )
 
             positions_transformed = self._transform_positions(
-                frame.particles.positions.array
+                np.asarray(frame.particles.positions)
             )
 
             # Sampling

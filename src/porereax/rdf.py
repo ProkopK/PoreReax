@@ -128,7 +128,7 @@ class RdfSampler(AtomSampler):
         # Create CutoffNeighborFinder for efficient neighbor search
         finder = CutoffNeighborFinder(self._r_max, frame)
 
-        positions = frame.particles.positions.array
+        positions = np.asarray(frame.particles.positions)
         position_mask = self._region(positions)
 
         for pair_key, (identifier_A, identifier_B) in self._pairs.items():

@@ -98,12 +98,12 @@ class ChargeSampler(AtomSampler):
         positions_transformed: np.ndarray,
     ) -> None:
         charges = (
-            frame.particles.get("Charge").array
+            np.asarray(frame.particles["Charge"])
             if "Charge" in frame.particles
             else np.zeros(frame.particles.count)
         )
         charges = np.round(charges * 1000)
-        positions = frame.particles.positions.array
+        positions = np.asarray(frame.particles.positions)
         position_mask = self._region(positions)
         for identifier in self._molecules:
             mol_mask = molecule_mask[identifier] & position_mask

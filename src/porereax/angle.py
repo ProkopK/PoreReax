@@ -122,8 +122,8 @@ class AngleSampler(AtomSampler):
         bond_enum: BondsEnumerator,
         positions_transformed: np.ndarray,
     ) -> None:
-        atom_types = frame.particles.particle_types.array
-        positions = frame.particles.positions.array
+        atom_types = np.asarray(frame.particles.particle_types)
+        positions = np.asarray(frame.particles.positions)
         position_mask = self._region(positions)
         # Iterate over each molecule
         for identifier in self._molecules:

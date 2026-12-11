@@ -133,14 +133,16 @@ def _setup_data_structure(
                 "'direction' parameter to be one of 'xy', 'xz', or 'yz'."
             )
         dir_indices = {"xy": (0, 1), "xz": (0, 2), "yz": (1, 2)}[direction]
-        hist, x_edges, y_edges = np.histogram2d(
+        x_edges: np.ndarray
+        y_edges: np.ndarray
+        hist2d, x_edges, y_edges = np.histogram2d(
             [],
             [],
             bins=num_bins,
             range=[[0.0, box[dir_indices[0]]], [0.0, box[dir_indices[1]]]],
         )
         return {
-            "hist": hist,
+            "hist": hist2d,
             "x_edges": x_edges,
             "y_edges": y_edges,
             "direction": dir_indices,
@@ -187,9 +189,9 @@ def _setup_data_structure(
                 else:  # direction == "pz"
                     x_edges = p_edges
                     y_edges = z_edges
-                hist, _, _ = np.histogram2d([], [], bins=num_bins)
+                hist2d, _, _ = np.histogram2d([], [], bins=num_bins)
                 return {
-                    "hist": hist,
+                    "hist": hist2d,
                     "x_edges": x_edges,
                     "y_edges": y_edges,
                     "direction": dir_indices,
@@ -201,6 +203,9 @@ def _setup_data_structure(
                     "'direction' parameter to be one of 'r', 'p', 'd' for "
                     "'Pore1D' or 'rp', 'rz', 'pz' for 'Pore2D'."
                 )
+    raise ValueError(
+        f"{sampler_name}: unsupported dimension '{dimension}' or system type."
+    )
 
 
 def _record_density(
@@ -342,6 +347,8 @@ class DensitySampler(AtomSampler):
         - "Angle": tuple (min_angle, max_angle) using angle type all
     """
 
+    _dimension: Dimension
+
     def __init__(
         self,
         name_out: str,
@@ -411,14 +418,14 @@ class DensitySampler(AtomSampler):
         bond_enum: BondsEnumerator,
         positions_transformed: np.ndarray,
     ) -> None:
-        positions = frame.particles.positions.array
+        positions = np.asarray(frame.particles.positions)
         position_mask = self._region(positions)
         for identifier in self._molecules:
             mol_mask = molecule_mask[identifier] & position_mask
             # Apply conditions
             if "Charge" in self._conditions:
                 charges = (
-                    frame.particles.get("Charge").array
+                    np.asarray(frame.particles["Charge"])
                     if "Charge" in frame.particles
                     else np.zeros(frame.particles.count)
                 )
@@ -514,6 +521,8 @@ class BondDensitySampler(BondSampler):
         - "Bond Length": tuple (min_length, max_length)
     """
 
+    _dimension: Dimension
+
     def __init__(
         self,
         name_out: str,
@@ -582,8 +591,8 @@ class BondDensitySampler(BondSampler):
         bond_enum: BondsEnumerator,
         positions_transformed: np.ndarray,
     ) -> None:
-        bond_topology = frame.particles.bonds.topology.array
-        positions = frame.particles.positions.array
+        bond_topology = np.asarray(frame.particles.bonds.topology)
+        positions = np.asarray(frame.particles.positions)
 
         for identifier in self._bonds:
             bond_indices = bond_mask[identifier]
@@ -648,6 +657,8 @@ class ReactionSampler(AtomSampler):
         - "reactant": Sample at the position of the reactant.
         - "product": Sample at the position of the product.
     """
+
+    _dimension: Dimension
 
     def __init__(
         self,
@@ -765,12 +776,12 @@ class ReactionSampler(AtomSampler):
         bond_enum: BondsEnumerator,
         positions_transformed: np.ndarray,
     ) -> None:
-        cur_topology = frame.particles.bonds.topology.array
+        cur_topology = np.asarray(frame.particles.bonds.topology)
 
         self._pre_positions = self._cur_positions
         self._pre_molecule_mask = self._cur_molecule_mask
         self._pre_bonds = self._cur_bonds
-        self._cur_positions = frame.particles.positions.array
+        self._cur_positions = np.asarray(frame.particles.positions)
         self._cur_molecule_mask = {
             key: np.copy(value) for key, value in molecule_mask.items()
         }
@@ -781,6 +792,7 @@ class ReactionSampler(AtomSampler):
         )
         if self._pre_positions is None:
             return
+        assert self._pre_molecule_mask is not None and self._pre_bonds is not None
 
         if self._position == "center":
             positions = utils.min_image_midpoint(

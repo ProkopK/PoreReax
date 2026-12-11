@@ -9,7 +9,7 @@ simulations.
 import abc
 import itertools
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 import numpy as np
 from ovito.data import BondsEnumerator, DataCollection
@@ -105,18 +105,17 @@ def _permutate_bonds(
     bond_permutations : list
         List of lists containing all permutations of bonded atom type IDs.
     """
-    bond_types: list[int | str] = []
+    options: list[Iterable[int]] = []
     for bonded_atom in bonds:
         if bonded_atom in atom_lib:
-            bond_types.append(atom_lib[bonded_atom])
+            options.append([atom_lib[bonded_atom]])
         elif bonded_atom == "X":
-            bond_types.append("X")
+            options.append(atom_lib.values())
         else:
             raise ValueError(
                 f"Error in {class_name}: Bonded atom {bonded_atom} not found "
                 "in atom library."
             )
-    options = [atom_lib.values() if x == "X" else [x] for x in bond_types]
     expanded = itertools.product(*options)
     bond_permutations = []
     seen_permutations = set()

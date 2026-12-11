@@ -160,9 +160,9 @@ class MoleculeStructureSampler(Sampler):
         bond_enum: BondsEnumerator,
         positions_transformed: np.ndarray,
     ) -> None:
-        atom_types = frame.particles.particle_types.array
-        bond_topology = frame.particles.bonds.topology.array
-        positions = frame.particles.positions.array
+        atom_types = np.asarray(frame.particles.particle_types)
+        bond_topology = np.asarray(frame.particles.bonds.topology)
+        positions = np.asarray(frame.particles.positions)
         position_mask = self._region(positions)
         for atom_type in self._data["structure_counts"]:
             atoms = np.where(atom_types == atom_type)[0]
