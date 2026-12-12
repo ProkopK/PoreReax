@@ -10,6 +10,8 @@ import abc
 import itertools
 import os
 from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 from ovito.data import BondsEnumerator, DataCollection
@@ -386,6 +388,73 @@ def _validate_double_atoms(
             )
 
 
+@dataclass(frozen=True)
+class FrameData:
+    """
+    Everything the samplers can read about one frame.
+
+    Derived quantities are computed on first use and shared by all samplers.
+
+    Parameters
+    ----------
+    frame_id : int
+        Frame index in perspective of the subprocess (starts from 0 for each
+        subprocess).
+    frame : ovito.data.DataCollection
+        Current frame from OVITO containing atomic data.
+    bond_enum : ovito.data.BondsEnumerator
+        Enumerator used to look up the bonds of a given atom.
+    molecule_mask : dict
+        Dictionary mapping molecule identifiers to boolean masks indicating
+        which atoms belong to that molecule. Reused for the next frame, so
+        copy it to keep it.
+    molecule_bond_atoms : dict
+        Dictionary mapping molecule identifiers to their bonded atom indices.
+        Reused for the next frame, so copy it to keep it.
+    bond_mask : dict
+        Dictionary mapping bond identifiers to boolean masks indicating which
+        bonds belong to that identifier.
+    system_properties : dict or None
+        Pore properties, see :func:`porereax.utils.read_pore_yml`.
+    """
+
+    frame_id: int
+    frame: DataCollection
+    bond_enum: BondsEnumerator
+    molecule_mask: dict[str, np.ndarray]
+    molecule_bond_atoms: dict[str, np.ndarray]
+    bond_mask: dict[str, np.ndarray]
+    system_properties: dict | None
+
+    @cached_property
+    def atom_types(self) -> np.ndarray:
+        """Type ID of each atom, shape (N,)."""
+        return np.asarray(self.frame.particles.particle_types)
+
+    @cached_property
+    def positions(self) -> np.ndarray:
+        """Cartesian atom positions, shape (N, 3)."""
+        return np.asarray(self.frame.particles.positions)
+
+    @cached_property
+    def positions_transformed(self) -> np.ndarray:
+        """Atom positions as returned by :func:`porereax.utils.transform_positions`."""
+        return utils.transform_positions(self.positions, self.system_properties)
+
+    @cached_property
+    def charges(self) -> np.ndarray:
+        """Atom charges, shape (N,). Zero if the trajectory has no charges."""
+        particles = self.frame.particles
+        if "Charge" in particles:
+            return np.asarray(particles["Charge"])
+        return np.zeros(particles.count)
+
+    @cached_property
+    def bond_topology(self) -> np.ndarray:
+        """Atom index pair of each bond, shape (num_bonds, 2)."""
+        return np.asarray(self.frame.particles.bonds.topology)
+
+
 @Substitution(params=_SAMPLER_INIT_PARAMS, name_out=_NAME_OUT_PARAM)
 class Sampler(abc.ABC):
     """
@@ -488,39 +557,14 @@ class Sampler(abc.ABC):
         utils.save_object(self._data, self._file_out)
 
     @abc.abstractmethod
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict[str, np.ndarray],
-        molecule_bond_atoms: dict[str, np.ndarray],
-        bond_mask: dict[str, np.ndarray],
-        frame: DataCollection,
-        bond_enum: BondsEnumerator,
-        positions_transformed: np.ndarray,
-    ) -> None:
+    def sample(self, data: FrameData) -> None:
         """
         Sample data for the current frame.
 
         Parameters
         ----------
-        frame_id : int
-            Frame index in perspective of the subprocess (starts from 0 for
-            each subprocess).
-        molecule_mask : dict
-            Dictionary mapping molecule identifiers to boolean masks
-            indicating which atoms belong to that molecule in the frame.
-        molecule_bond_atoms : dict
-            Dictionary mapping molecule identifiers to their bonded atom
-            indices in the frame.
-        bond_mask : dict
-            Dictionary mapping bond identifiers to boolean masks indicating
-            which bonds belong to that identifier in the frame.
-        frame : OVITO frame object
-            Current frame object from OVITO containing atomic data.
-        bond_enum : ovito.data.BondsEnumerator
-            OVITO BondsEnumerator object for enumerating bonds in the frame.
-        positions_transformed : np.ndarray
-            Transformed positions of atoms in the current frame.
+        data : FrameData
+            Atoms, bonds and identified molecules of the current frame.
         """
 
     def join_samplers(self, num_cores: int) -> None:

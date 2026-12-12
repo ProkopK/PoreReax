@@ -7,10 +7,9 @@ sampling all angles formed by the central atom B.
 """
 
 import numpy as np
-from ovito.data import BondsEnumerator, DataCollection
 
 import porereax.utils as utils
-from porereax.meta_sampler import _ATOM_SAMPLER_INIT_PARAMS, AtomSampler
+from porereax.meta_sampler import _ATOM_SAMPLER_INIT_PARAMS, AtomSampler, FrameData
 from porereax.regions import Region
 from porereax.utils import Substitution
 
@@ -112,28 +111,18 @@ class AngleSampler(AtomSampler):
                 "bin_edges": bin_edges,
             }
 
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict[str, np.ndarray],
-        molecule_bond_atoms: dict[str, np.ndarray],
-        bond_mask: dict[str, np.ndarray],
-        frame: DataCollection,
-        bond_enum: BondsEnumerator,
-        positions_transformed: np.ndarray,
-    ) -> None:
-        atom_types = np.asarray(frame.particles.particle_types)
-        positions = np.asarray(frame.particles.positions)
+    def sample(self, data: FrameData) -> None:
+        positions = data.positions
         position_mask = self._region(positions)
         # Iterate over each molecule
         for identifier in self._molecules:
-            mol_mask = position_mask & molecule_mask[identifier]
+            mol_mask = position_mask & data.molecule_mask[identifier]
             atom_indices = np.where(mol_mask)[0]
-            bonded_atoms = molecule_bond_atoms[identifier][atom_indices]
+            bonded_atoms = data.molecule_bond_atoms[identifier][atom_indices]
             if self._angle:
                 atom_a_type = self._angle[0]
                 atom_c_type = self._angle[2]
-                bonded_types = atom_types[bonded_atoms]
+                bonded_types = data.atom_types[bonded_atoms]
             angles = []
             # Iterate over each pair of atoms in that molecule
             for i in range(bonded_atoms.shape[1]):

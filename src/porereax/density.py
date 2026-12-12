@@ -26,7 +26,6 @@ All samplers support multiple dimensions for density sampling:
 from typing import Literal
 
 import numpy as np
-from ovito.data import BondsEnumerator, DataCollection
 from scipy.sparse import coo_matrix
 
 import porereax.utils as utils
@@ -37,6 +36,7 @@ from porereax.meta_sampler import (
     _SAMPLER_INIT_PARAMS,
     AtomSampler,
     BondSampler,
+    FrameData,
     _build_mol_dictionary,
     _validate_double_atoms,
 )
@@ -408,34 +408,22 @@ class DensitySampler(AtomSampler):
                 self._system_properties,
             )
 
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict[str, np.ndarray],
-        molecule_bond_atoms: dict[str, np.ndarray],
-        bond_mask: dict[str, np.ndarray],
-        frame: DataCollection,
-        bond_enum: BondsEnumerator,
-        positions_transformed: np.ndarray,
-    ) -> None:
-        positions = np.asarray(frame.particles.positions)
+    def sample(self, data: FrameData) -> None:
+        positions = data.positions
         position_mask = self._region(positions)
         for identifier in self._molecules:
-            mol_mask = molecule_mask[identifier] & position_mask
+            mol_mask = data.molecule_mask[identifier] & position_mask
             # Apply conditions
             if "Charge" in self._conditions:
-                charges = (
-                    np.asarray(frame.particles["Charge"])
-                    if "Charge" in frame.particles
-                    else np.zeros(frame.particles.count)
-                )
                 min_charge, max_charge = self._conditions["Charge"]
-                charge_mask = (charges >= min_charge) & (charges <= max_charge)
+                charge_mask = (data.charges >= min_charge) & (
+                    data.charges <= max_charge
+                )
                 mol_mask = mol_mask & charge_mask
             if "Angle" in self._conditions:
                 atom_indices = np.arange(positions.shape[0])
                 angles = self._get_atom_angles(
-                    atom_indices, positions, molecule_bond_atoms[identifier]
+                    atom_indices, positions, data.molecule_bond_atoms[identifier]
                 )
                 min_angle, max_angle = self._conditions["Angle"]
                 angle_mask = (angles >= min_angle) & (angles <= max_angle)
@@ -443,14 +431,14 @@ class DensitySampler(AtomSampler):
                 mol_mask = mol_mask & angle_mask
 
             if self._dimension in ("Pore1D", "Pore2D"):
-                atom_positions = positions_transformed[mol_mask]
+                atom_positions = data.positions_transformed[mol_mask]
             else:
                 atom_positions = positions[mol_mask]
             _record_density(
                 self._data[identifier],
                 self._dimension,
                 atom_positions,
-                frame_id,
+                data.frame_id,
             )
 
     def _get_atom_angles(
@@ -581,24 +569,12 @@ class BondDensitySampler(BondSampler):
                 self._system_properties,
             )
 
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict[str, np.ndarray],
-        molecule_bond_atoms: dict[str, np.ndarray],
-        bond_mask: dict[str, np.ndarray],
-        frame: DataCollection,
-        bond_enum: BondsEnumerator,
-        positions_transformed: np.ndarray,
-    ) -> None:
-        bond_topology = np.asarray(frame.particles.bonds.topology)
-        positions = np.asarray(frame.particles.positions)
-
+    def sample(self, data: FrameData) -> None:
         for identifier in self._bonds:
-            bond_indices = bond_mask[identifier]
+            bond_indices = data.bond_mask[identifier]
 
-            bonds = bond_topology[bond_indices]
-            bond_positions = positions[bonds]
+            bonds = data.bond_topology[bond_indices]
+            bond_positions = data.positions[bonds]
 
             # Calculate bond midpoints
             bond_midpoints = utils.min_image_midpoint(
@@ -622,7 +598,7 @@ class BondDensitySampler(BondSampler):
                 self._data[identifier],
                 self._dimension,
                 bond_midpoints,
-                frame_id,
+                data.frame_id,
             )
 
     def _combine_identifier(self, identifier: str, data: dict) -> dict:
@@ -766,24 +742,15 @@ class ReactionSampler(AtomSampler):
         self._pre_bonds: coo_matrix | None = None
         self._cur_bonds: coo_matrix | None = None
 
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict[str, np.ndarray],
-        molecule_bond_atoms: dict[str, np.ndarray],
-        bond_mask: dict[str, np.ndarray],
-        frame: DataCollection,
-        bond_enum: BondsEnumerator,
-        positions_transformed: np.ndarray,
-    ) -> None:
-        cur_topology = np.asarray(frame.particles.bonds.topology)
+    def sample(self, data: FrameData) -> None:
+        cur_topology = data.bond_topology
 
         self._pre_positions = self._cur_positions
         self._pre_molecule_mask = self._cur_molecule_mask
         self._pre_bonds = self._cur_bonds
-        self._cur_positions = np.asarray(frame.particles.positions)
+        self._cur_positions = data.positions
         self._cur_molecule_mask = {
-            key: np.copy(value) for key, value in molecule_mask.items()
+            key: np.copy(value) for key, value in data.molecule_mask.items()
         }
         self._cur_bonds = coo_matrix(
             (np.ones(cur_topology.shape[0]), (cur_topology[:, 0], cur_topology[:, 1])),
@@ -827,14 +794,14 @@ class ReactionSampler(AtomSampler):
             reaction_key_indices = reaction_indices[reaction_mask[reaction_indices]]
 
             if self._dimension in ("Pore1D", "Pore2D"):
-                reaction_positions = positions_transformed[reaction_key_indices]
+                reaction_positions = data.positions_transformed[reaction_key_indices]
             else:
                 reaction_positions = positions[reaction_key_indices]
             _record_density(
                 self._data[reaction_key],
                 self._dimension,
                 reaction_positions,
-                frame_id - 1,
+                data.frame_id - 1,
             )
 
     def _combine_identifier(self, identifier: str, data: dict) -> dict:

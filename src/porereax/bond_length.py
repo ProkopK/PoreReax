@@ -6,10 +6,9 @@ histograms (in Angstroms) or ReaxFF bond order histograms for specified bonds.
 """
 
 import numpy as np
-from ovito.data import BondsEnumerator, DataCollection
 
 import porereax.utils as utils
-from porereax.meta_sampler import _BOND_SAMPLER_INIT_PARAMS, BondSampler
+from porereax.meta_sampler import _BOND_SAMPLER_INIT_PARAMS, BondSampler, FrameData
 from porereax.regions import Region
 from porereax.utils import Substitution
 
@@ -94,27 +93,17 @@ class BondLengthSampler(BondSampler):
                 "bin_edges": bin_edges,
             }
 
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict[str, np.ndarray],
-        molecule_bond_atoms: dict[str, np.ndarray],
-        bond_mask: dict[str, np.ndarray],
-        frame: DataCollection,
-        bond_enum: BondsEnumerator,
-        positions_transformed: np.ndarray,
-    ) -> None:
-        bond_topology = np.asarray(frame.particles.bonds.topology)
-        positions = np.asarray(frame.particles.positions)
-        position_mask = self._region(positions)
+    def sample(self, data: FrameData) -> None:
+        bond_topology = data.bond_topology
+        position_mask = self._region(data.positions)
         for identifier in self._bonds:
             b_mask = (
-                bond_mask[identifier]
+                data.bond_mask[identifier]
                 & position_mask[bond_topology[:, 0]]
                 & position_mask[bond_topology[:, 1]]
             )
             bonds = bond_topology[b_mask]
-            position = positions[bonds]
+            position = data.positions[bonds]
 
             if self._dimension == "Bond Length":
                 bond_lengths = np.linalg.norm(
@@ -129,10 +118,11 @@ class BondLengthSampler(BondSampler):
                 mean = np.sum(bond_lengths)
                 std = np.sum(bond_lengths**2)
             elif self._dimension == "Bond Order":
+                particle_bonds = data.frame.particles.bonds
                 bond_orders = (
-                    np.asarray(frame.particles.bonds["Bond Order"])
-                    if "Bond Order" in frame.particles.bonds
-                    else np.zeros(frame.particles.bonds.count)
+                    np.asarray(particle_bonds["Bond Order"])
+                    if "Bond Order" in particle_bonds
+                    else np.zeros(particle_bonds.count)
                 )
                 bond_order = bond_orders[b_mask]
                 hist, _ = np.histogram(

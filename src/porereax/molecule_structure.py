@@ -6,9 +6,14 @@ environments of all atomtypes and reveal the atom structures.
 """
 
 import numpy as np
-from ovito.data import BondsEnumerator, DataCollection
+from ovito.data import BondsEnumerator
 
-from porereax.meta_sampler import _NAME_OUT_PARAM, _SAMPLER_INIT_PARAMS, Sampler
+from porereax.meta_sampler import (
+    _NAME_OUT_PARAM,
+    _SAMPLER_INIT_PARAMS,
+    FrameData,
+    Sampler,
+)
 from porereax.regions import Region
 from porereax.utils import Substitution, _neighbor_atoms_excluding, save_object
 
@@ -150,25 +155,18 @@ class MoleculeStructureSampler(Sampler):
         for atom_type in atom_lib.values():
             self._data["structure_counts"][atom_type] = {}
 
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict[str, np.ndarray],
-        molecule_bond_atoms: dict[str, np.ndarray],
-        bond_mask: dict[str, np.ndarray],
-        frame: DataCollection,
-        bond_enum: BondsEnumerator,
-        positions_transformed: np.ndarray,
-    ) -> None:
-        atom_types = np.asarray(frame.particles.particle_types)
-        bond_topology = np.asarray(frame.particles.bonds.topology)
-        positions = np.asarray(frame.particles.positions)
-        position_mask = self._region(positions)
+    def sample(self, data: FrameData) -> None:
+        position_mask = self._region(data.positions)
         for atom_type in self._data["structure_counts"]:
-            atoms = np.where(atom_types == atom_type)[0]
+            atoms = np.where(data.atom_types == atom_type)[0]
             for atom in atoms:
                 key = _build_structure_key(
-                    atom, None, self._steps, atom_types, bond_topology, bond_enum
+                    atom,
+                    None,
+                    self._steps,
+                    data.atom_types,
+                    data.bond_topology,
+                    data.bond_enum,
                 )
                 if position_mask[atom]:
                     if key not in self._data["structure_counts"][atom_type]:

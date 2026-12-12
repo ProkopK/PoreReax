@@ -123,6 +123,47 @@ def min_image_midpoint(
     return midpoint
 
 
+def transform_positions(
+    positions: np.ndarray, system_properties: dict | None
+) -> np.ndarray:
+    """
+    Transform Cartesian positions to the coordinates of the pore.
+
+    Parameters
+    ----------
+    positions : np.ndarray
+        Cartesian positions (shape: (N, 3)).
+    system_properties : dict or None
+        Pore properties, see :func:`read_pore_yml`.
+
+    Returns
+    -------
+    np.ndarray
+        For a cylindrical pore the columns r, phi, z and d, the signed distance
+        from the nearest pore mouth (shape: (N, 4)). Without a pore the
+        unchanged positions.
+    """
+    if system_properties and system_properties["type"] == "cylinder":
+        # Coordinate transformation to cylindrical coordinates (r, phi, z)
+        center = system_properties["center"]
+        shifted_positions = positions[:, :2] - center[:2]
+        r = np.linalg.norm(shifted_positions, axis=1)
+        phi = np.arctan2(shifted_positions[:, 1], shifted_positions[:, 0])
+        z = positions[:, 2]
+        # For reservoir region calculate the distance from the wall
+        pore_range = system_properties["range"]
+        left_wall = pore_range[0]
+        right_wall = pore_range[1]
+        d = (
+            np.minimum(np.abs(z - left_wall), np.abs(z - right_wall))
+            * np.sign(z - left_wall)
+            * np.sign(z - right_wall)
+        )
+        return np.column_stack((r, phi, z, d))
+    else:
+        return positions
+
+
 def get_identifiers(link_data: StrPath) -> list[str]:
     """
     Retrieve the list of identifiers from a data file.

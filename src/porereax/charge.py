@@ -6,9 +6,8 @@ specified atom structures.
 """
 
 import numpy as np
-from ovito.data import BondsEnumerator, DataCollection
 
-from porereax.meta_sampler import _ATOM_SAMPLER_INIT_PARAMS, AtomSampler
+from porereax.meta_sampler import _ATOM_SAMPLER_INIT_PARAMS, AtomSampler, FrameData
 from porereax.regions import Region
 from porereax.utils import Substitution
 
@@ -87,26 +86,11 @@ class ChargeSampler(AtomSampler):
                 "bin_edges": bin_edges,
             }
 
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict[str, np.ndarray],
-        molecule_bond_atoms: dict[str, np.ndarray],
-        bond_mask: dict[str, np.ndarray],
-        frame: DataCollection,
-        bond_enum: BondsEnumerator,
-        positions_transformed: np.ndarray,
-    ) -> None:
-        charges = (
-            np.asarray(frame.particles["Charge"])
-            if "Charge" in frame.particles
-            else np.zeros(frame.particles.count)
-        )
-        charges = np.round(charges * 1000)
-        positions = np.asarray(frame.particles.positions)
-        position_mask = self._region(positions)
+    def sample(self, data: FrameData) -> None:
+        charges = np.round(data.charges * 1000)
+        position_mask = self._region(data.positions)
         for identifier in self._molecules:
-            mol_mask = molecule_mask[identifier] & position_mask
+            mol_mask = data.molecule_mask[identifier] & position_mask
             atom_charges = charges[mol_mask]
             hist, _ = np.histogram(atom_charges, bins=self._num_bins, range=self._range)
             self._data[identifier]["hist"] += hist

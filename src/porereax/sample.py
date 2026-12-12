@@ -17,7 +17,6 @@ from collections.abc import Sequence
 from typing import Any, Literal
 
 import numpy as np
-from numpy.typing import NDArray
 from ovito.data import BondsEnumerator, DataCollection
 from ovito.io import import_file
 from ovito.modifiers import LoadTrajectoryModifier
@@ -32,7 +31,7 @@ from porereax.density import (
     Dimension,
     ReactionSampler,
 )
-from porereax.meta_sampler import BondSampler, Sampler
+from porereax.meta_sampler import BondSampler, FrameData, Sampler
 from porereax.molecule_structure import MoleculeStructureSampler
 from porereax.rdf import RdfSampler
 from porereax.regions import Region
@@ -799,29 +798,6 @@ class Sample:
         }
         self.sampler_inputs.append((ReactionSampler, inputs))
 
-    def _transform_positions(
-        self, positions: NDArray[np.float64]
-    ) -> NDArray[np.float64]:
-        if self.system_properties and self.system_properties["type"] == "cylinder":
-            # Coordinate transformation to cylindrical coordinates (r, phi, z)
-            center = self.system_properties["center"]
-            shifted_positions = positions[:, :2] - center[:2]
-            r = np.linalg.norm(shifted_positions, axis=1)
-            phi = np.arctan2(shifted_positions[:, 1], shifted_positions[:, 0])
-            z = positions[:, 2]
-            # For reservoir region calculate the distance from the wall
-            pore_range = self.system_properties["range"]
-            left_wall = pore_range[0]
-            right_wall = pore_range[1]
-            d = (
-                np.minimum(np.abs(z - left_wall), np.abs(z - right_wall))
-                * np.sign(z - left_wall)
-                * np.sign(z - right_wall)
-            )
-            return np.column_stack((r, phi, z, d))
-        else:
-            return positions
-
     def _init_samplers(self, process_id: int) -> None:
         """
         Create one instance of every registered sampler and collect the
@@ -1137,21 +1113,18 @@ class Sample:
                 bond_mask, bond_count, bond_topology, atom_types, molecule_mask
             )
 
-            positions_transformed = self._transform_positions(
-                np.asarray(frame.particles.positions)
-            )
-
             # Sampling
+            data = FrameData(
+                frame_id=frame_id,
+                frame=frame,
+                bond_enum=bond_enum,
+                molecule_mask=molecule_mask,
+                molecule_bond_atoms=molecule_bond_atoms,
+                bond_mask=bond_mask,
+                system_properties=self.system_properties,
+            )
             for sampler in self.samplers:
-                sampler.sample(
-                    frame_id=frame_id,
-                    molecule_mask=molecule_mask,
-                    molecule_bond_atoms=molecule_bond_atoms,
-                    bond_mask=bond_mask,
-                    frame=frame,
-                    bond_enum=bond_enum,
-                    positions_transformed=positions_transformed,
-                )
+                sampler.sample(data)
 
         for sampler in self.samplers:
             sampler.save_object()

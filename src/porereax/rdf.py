@@ -6,12 +6,13 @@ specified atom pairs.
 """
 
 import numpy as np
-from ovito.data import BondsEnumerator, CutoffNeighborFinder, DataCollection
+from ovito.data import CutoffNeighborFinder
 
 from porereax.meta_sampler import (
     _NAME_OUT_PARAM,
     _SAMPLER_INIT_PARAMS,
     AtomSampler,
+    FrameData,
     _build_mol_dictionary,
     _validate_double_atoms,
 )
@@ -115,26 +116,16 @@ class RdfSampler(AtomSampler):
             }
         self._input["pairs"] = self._pairs
 
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict[str, np.ndarray],
-        molecule_bond_atoms: dict[str, np.ndarray],
-        bond_mask: dict[str, np.ndarray],
-        frame: DataCollection,
-        bond_enum: BondsEnumerator,
-        positions_transformed: np.ndarray,
-    ) -> None:
+    def sample(self, data: FrameData) -> None:
         # Create CutoffNeighborFinder for efficient neighbor search
-        finder = CutoffNeighborFinder(self._r_max, frame)
+        finder = CutoffNeighborFinder(self._r_max, data.frame)
 
-        positions = np.asarray(frame.particles.positions)
-        position_mask = self._region(positions)
+        position_mask = self._region(data.positions)
 
         for pair_key, (identifier_A, identifier_B) in self._pairs.items():
             # Get atom indices for both types
-            atom_mask_A = molecule_mask[identifier_A] & position_mask
-            atom_mask_B = molecule_mask[identifier_B] & position_mask
+            atom_mask_A = data.molecule_mask[identifier_A] & position_mask
+            atom_mask_B = data.molecule_mask[identifier_B] & position_mask
             atom_indices_A = np.where(atom_mask_A)[0]
             atom_indices_B = np.where(atom_mask_B)[0]
 
