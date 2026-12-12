@@ -378,6 +378,93 @@ def _validate_double_atoms(
             )
 
 
+def _hist_std(data: dict) -> np.ndarray:
+    """
+    Compute the error on the frame-normalised histogram bins.
+
+    The error is the standard error of the mean over the workers' normalised
+    histograms. Workers without recorded frames are skipped.
+
+    Parameters
+    ----------
+    data : dict
+        Dictionary containing data for a single identifier from each process.
+
+    Returns
+    -------
+    np.ndarray
+        Error per histogram bin, NaN if fewer than two workers recorded frames.
+    """
+    hists = np.array(data["hist"])
+    worker_frames = np.array(data["num_frames"])
+    valid_workers = worker_frames > 0
+    worker_frames = worker_frames[valid_workers].reshape(
+        (-1,) + (1,) * (hists.ndim - 1)
+    )
+    worker_hists = hists[valid_workers] / worker_frames
+    if len(worker_hists) > 1:
+        return np.std(worker_hists, axis=0, ddof=1) / np.sqrt(len(worker_hists))
+    return np.full(hists.shape[1:], np.nan)
+
+
+def _combine_histogram(data: dict, count_key: str, sum_key: str) -> dict:
+    """
+    Combine one identifier's histogram data collected from multiple processes.
+
+    Parameters
+    ----------
+    data : dict
+        Dictionary containing data for a single identifier from each process:
+        "hist", "bin_edges", "num_frames", "std" (sum of the squared values),
+        `count_key` and `sum_key`.
+    count_key : str
+        Key of the number of sampled values, also used in the result.
+    sum_key : str
+        Key of the sum of the sampled values.
+
+    Returns
+    -------
+    dict
+        Combined data for this identifier. The mean is NaN without values.
+    """
+    num_frames = np.sum(data["num_frames"])
+    count = np.sum(data[count_key])
+    bin_edges = data["bin_edges"][0]
+
+    # Compute mean and standard error of the mean (SEM)
+    mean = np.sum(data[sum_key]) / count if count > 0 else np.nan
+    worker_counts = np.array(data[count_key])
+    worker_sums = np.array(data[sum_key])
+    valid_workers = worker_counts > 0
+    worker_means = worker_sums[valid_workers] / worker_counts[valid_workers]
+    mean_std = (
+        np.std(worker_means, ddof=1) / np.sqrt(len(worker_means))
+        if len(worker_means) > 1
+        else np.nan
+    )
+
+    # Mean counts per sampled frame
+    hist = (
+        np.sum(data["hist"], axis=0) / num_frames
+        if num_frames > 0
+        else np.zeros(len(bin_edges) - 1)
+    )
+
+    # Compute standard deviation of distribution
+    std = np.sqrt(np.sum(data["std"]) / count - mean**2 if count > 0 else np.nan)
+
+    return {
+        "num_frames": num_frames,
+        count_key: count,
+        "mean": mean,
+        "hist": hist,
+        "std": std,
+        "mean_std": mean_std,
+        "hist_std": _hist_std(data),
+        "bin_edges": bin_edges,
+    }
+
+
 @dataclass(frozen=True)
 class SamplerContext:
     """

@@ -39,6 +39,7 @@ from porereax.meta_sampler import (
     FrameData,
     SamplerContext,
     _build_mol_dictionary,
+    _hist_std,
     _validate_double_atoms,
 )
 from porereax.regions import Region
@@ -254,35 +255,6 @@ def _record_density(
             bins=[data["x_edges"], data["y_edges"]],
         )
         data["hist"] += hist
-
-
-def _hist_std(data: dict) -> np.ndarray:
-    """
-    Compute the error on the frame-normalised histogram bins.
-
-    The error is the standard error of the mean over the workers' normalised
-    histograms. Workers without recorded frames are skipped.
-
-    Parameters
-    ----------
-    data : dict
-        Dictionary containing data for a single identifier from each process.
-
-    Returns
-    -------
-    np.ndarray
-        Error per histogram bin, NaN if fewer than two workers recorded frames.
-    """
-    hists = np.array(data["hist"])
-    worker_frames = np.array(data["num_frames"])
-    valid_workers = worker_frames > 0
-    worker_frames = worker_frames[valid_workers].reshape(
-        (-1,) + (1,) * (hists.ndim - 1)
-    )
-    worker_hists = hists[valid_workers] / worker_frames
-    if len(worker_hists) > 1:
-        return np.std(worker_hists, axis=0, ddof=1) / np.sqrt(len(worker_hists))
-    return np.full(hists.shape[1:], np.nan)
 
 
 def _combine_density_data(data: dict, dimension: Dimension, num_bins: int) -> dict:
