@@ -28,18 +28,8 @@ region : str or Callable
     Region specification for sampling.
     Can be a string defining a geometric region or a function that takes
     coordinates and returns a boolean mask.
-process_id : int
-    Process ID for parallel processing.
-atom_lib : dict
-    Dictionary mapping atom type strings to their type IDs.
-masses : dict
-    Dictionary mapping atom type strings to their masses.
-num_frames : int
-    Total number of frames to sample.
-box : np.ndarray
-    Simulation box dimensions.
-system_properties : dict or None
-    System properties for sampling, if applicable.
+context : SamplerContext
+    Settings shared by all samplers of a run.
 """
 
 _NAME_OUT_PARAM = """
@@ -389,6 +379,35 @@ def _validate_double_atoms(
 
 
 @dataclass(frozen=True)
+class SamplerContext:
+    """
+    Settings shared by all samplers of a run.
+
+    Parameters
+    ----------
+    process_id : int
+        Process ID for parallel processing, -1 for the main process.
+    atom_lib : dict
+        Dictionary mapping atom type strings to their type IDs.
+    masses : dict
+        Dictionary mapping atom type strings to their masses.
+    num_frames : int
+        Number of frames sampled by this process.
+    box : np.ndarray
+        Simulation box dimensions.
+    system_properties : dict or None
+        Pore properties, see :func:`porereax.utils.read_pore_yml`.
+    """
+
+    process_id: int
+    atom_lib: dict[str, int]
+    masses: dict[str, float]
+    num_frames: int
+    box: np.ndarray
+    system_properties: dict | None
+
+
+@dataclass(frozen=True)
 class FrameData:
     """
     Everything the samplers can read about one frame.
@@ -471,48 +490,16 @@ class Sampler(abc.ABC):
         name_out: str,
         dimension: str,
         region: Region,
-        process_id: int,
-        atom_lib: dict[str, int],
-        masses: dict[str, float],
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
     ) -> None:
         if not isinstance(name_out, str) or name_out == "":
             raise ValueError(
                 f"{self.__class__.__name__} requires a valid 'name_out' "
                 "string parameter."
             )
-        if not isinstance(process_id, int):
-            raise ValueError(
-                f"{self.__class__.__name__} requires an integer 'process_id' parameter."
-            )
-        if not isinstance(atom_lib, dict):
-            raise ValueError(
-                f"{self.__class__.__name__} requires a dictionary 'atom_lib' parameter."
-            )
-        if not isinstance(masses, dict):
-            raise ValueError(
-                f"{self.__class__.__name__} requires a dictionary 'masses' parameter."
-            )
-        if not isinstance(num_frames, int) or num_frames <= 0:
-            raise ValueError(
-                f"{self.__class__.__name__} requires a positive integer "
-                "'num_frames' parameter."
-            )
-        if not isinstance(box, np.ndarray) or box.shape != (3,):
-            raise ValueError(
-                f"{self.__class__.__name__} requires a numpy array 'box' "
-                "parameter with shape (3,)."
-            )
-        if system_properties is not None and not isinstance(system_properties, dict):
-            raise ValueError(
-                f"{self.__class__.__name__} requires a dictionary "
-                "'system_properties' parameter or None."
-            )
         if isinstance(region, str):
             region_function = regions.get_region_function(
-                region, box, system_properties
+                region, context.box, context.system_properties
             )
             region_name = region
         elif callable(region):
@@ -527,14 +514,14 @@ class Sampler(abc.ABC):
         self._validate_region_function(region_function)
         self._region = region_function
         self._name_out = name_out
-        self._file_out = name_out + f"_proc_{process_id}.pkl"
+        self._file_out = name_out + f"_proc_{context.process_id}.pkl"
         self._dimension = dimension
-        self._process_id = process_id
-        self._atom_lib = atom_lib
-        self._masses = masses
-        self._num_frames = num_frames
-        self._box = box
-        self._system_properties = system_properties
+        self._process_id = context.process_id
+        self._atom_lib = context.atom_lib
+        self._masses = context.masses
+        self._num_frames = context.num_frames
+        self._box = context.box
+        self._system_properties = context.system_properties
         self._molecules: dict[str, dict] = {}
         self._data: dict = {}
         self._input: dict = {}
@@ -543,8 +530,8 @@ class Sampler(abc.ABC):
                 "name_out": name_out,
                 "dimension": dimension,
                 "region": region_name,
-                "box": box,
-                "system_properties": system_properties,
+                "box": context.box,
+                "system_properties": context.system_properties,
                 "sampler_type": self.__class__.__name__,
             }
         )
@@ -720,24 +707,9 @@ class AtomSampler(Sampler):
         atoms: list[dict],
         dimension: str,
         region: Region,
-        process_id: int,
-        atom_lib: dict[str, int],
-        masses: dict[str, float],
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
     ) -> None:
-        super().__init__(
-            name_out,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, dimension, region, context)
         if not isinstance(atoms, list) or len(atoms) == 0:
             raise ValueError(
                 f"{self.__class__.__name__} requires a non-empty list of atoms."
@@ -752,7 +724,7 @@ class AtomSampler(Sampler):
             atom = atom_info["atom"]
             bonds = atom_info.get("bonds", None)
             identifier, mol = _build_mol_dictionary(
-                atom, bonds, atom_lib, self.__class__.__name__, True
+                atom, bonds, context.atom_lib, self.__class__.__name__, True
             )
             self._molecules[identifier] = mol
 
@@ -773,24 +745,9 @@ class BondSampler(Sampler):
         bonds: list[dict],
         dimension: str,
         region: Region,
-        process_id: int,
-        atom_lib: dict[str, int],
-        masses: dict[str, float],
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
     ) -> None:
-        super().__init__(
-            name_out,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, dimension, region, context)
         if not isinstance(bonds, list) or len(bonds) == 0:
             raise ValueError(
                 f"{self.__class__.__name__} requires a non-empty list of bonds."
@@ -819,7 +776,9 @@ class BondSampler(Sampler):
             bond_info_A = (
                 "("
                 + "_".join(
-                    _sorted_bond_identifiers(bonds_A, atom_lib, self.__class__.__name__)
+                    _sorted_bond_identifiers(
+                        bonds_A, context.atom_lib, self.__class__.__name__
+                    )
                 )
                 + ")"
                 if bonds_A is not None
@@ -828,7 +787,9 @@ class BondSampler(Sampler):
             bond_info_B = (
                 "("
                 + "_".join(
-                    _sorted_bond_identifiers(bonds_B, atom_lib, self.__class__.__name__)
+                    _sorted_bond_identifiers(
+                        bonds_B, context.atom_lib, self.__class__.__name__
+                    )
                 )
                 + ")"
                 if bonds_B is not None
@@ -842,16 +803,16 @@ class BondSampler(Sampler):
                 bonds_B.append(atom_A)
 
             mol_identifier_A, mol_A = _build_mol_dictionary(
-                atom_A, bonds_A, atom_lib, self.__class__.__name__, True
+                atom_A, bonds_A, context.atom_lib, self.__class__.__name__, True
             )
             mol_identifier_B, mol_B = _build_mol_dictionary(
-                atom_B, bonds_B, atom_lib, self.__class__.__name__, True
+                atom_B, bonds_B, context.atom_lib, self.__class__.__name__, True
             )
             self._molecules[mol_identifier_A] = mol_A
             self._molecules[mol_identifier_B] = mol_B
 
             self._bonds[identifier] = {
-                "bond": [atom_lib[atom_A], atom_lib[atom_B]],
+                "bond": [context.atom_lib[atom_A], context.atom_lib[atom_B]],
                 "mol_A": mol_identifier_A,
                 "mol_B": mol_identifier_B,
             }

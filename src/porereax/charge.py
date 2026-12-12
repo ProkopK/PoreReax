@@ -7,7 +7,12 @@ specified atom structures.
 
 import numpy as np
 
-from porereax.meta_sampler import _ATOM_SAMPLER_INIT_PARAMS, AtomSampler, FrameData
+from porereax.meta_sampler import (
+    _ATOM_SAMPLER_INIT_PARAMS,
+    AtomSampler,
+    FrameData,
+    SamplerContext,
+)
 from porereax.regions import Region
 from porereax.utils import Substitution
 
@@ -30,12 +35,7 @@ class ChargeSampler(AtomSampler):
         atoms: list[dict],
         dimension: str,
         region: Region,
-        process_id: int,
-        atom_lib: dict[str, int],
-        masses: dict[str, float],
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
         range: tuple[float, float],
     ) -> None:
         valid_dimensions = ["Histogram"]
@@ -55,18 +55,7 @@ class ChargeSampler(AtomSampler):
         self._max_range = np.round(self._max_range * 1000)
         self._range = (self._min_range, self._max_range)
         self._num_bins = int(self._max_range - self._min_range)
-        super().__init__(
-            name_out,
-            atoms,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, atoms, dimension, region, context)
         self._input.update(
             {
                 "num_bins": self._num_bins,

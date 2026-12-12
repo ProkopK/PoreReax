@@ -31,7 +31,7 @@ from porereax.density import (
     Dimension,
     ReactionSampler,
 )
-from porereax.meta_sampler import BondSampler, FrameData, Sampler
+from porereax.meta_sampler import BondSampler, FrameData, Sampler, SamplerContext
 from porereax.molecule_structure import MoleculeStructureSampler
 from porereax.rdf import RdfSampler
 from porereax.regions import Region
@@ -811,19 +811,19 @@ class Sample:
             Process ID the samplers write their partial results for, -1 for
             the main process.
         """
-        common_kwargs: dict[str, Any] = {
-            "process_id": process_id,
-            "atom_lib": self.name_to_type,
-            "masses": self.masses,
-            "num_frames": len(self.frames),
-            "box": self.box,
-            "system_properties": self.system_properties,
-        }
+        context = SamplerContext(
+            process_id=process_id,
+            atom_lib=self.name_to_type,
+            masses=self.masses,
+            num_frames=len(self.frames),
+            box=self.box,
+            system_properties=self.system_properties,
+        )
         self.samplers = []
         self.molecules = {}
         self.bonds = {}
         for SamplerClass, inputs in self.sampler_inputs:
-            sampler = SamplerClass(**inputs, **common_kwargs)
+            sampler = SamplerClass(**inputs, context=context)
             if isinstance(sampler, BondSampler):
                 self.bonds.update(sampler.get_bonds())
             self.molecules.update(sampler.get_mols())

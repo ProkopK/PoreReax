@@ -13,6 +13,7 @@ from porereax.meta_sampler import (
     _SAMPLER_INIT_PARAMS,
     FrameData,
     Sampler,
+    SamplerContext,
 )
 from porereax.regions import Region
 from porereax.utils import Substitution, _neighbor_atoms_excluding, save_object
@@ -117,12 +118,7 @@ class MoleculeStructureSampler(Sampler):
         name_out: str,
         dimension: str,
         region: Region,
-        process_id: int,
-        atom_lib: dict[str, int],
-        masses: dict[str, float],
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
         steps: int = 1,
     ) -> None:
         valid_dimensions = ["MoleculeStructure"]
@@ -135,24 +131,14 @@ class MoleculeStructureSampler(Sampler):
                 "MoleculeStructureSampler requires a positive integer 'steps' "
                 "parameter."
             )
-        super().__init__(
-            name_out,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, dimension, region, context)
         self._steps = steps
         self._input.update({"steps": steps})
 
         # Setup data
         self._data["num_frames"] = 0
         self._data["structure_counts"] = {}
-        for atom_type in atom_lib.values():
+        for atom_type in context.atom_lib.values():
             self._data["structure_counts"][atom_type] = {}
 
     def sample(self, data: FrameData) -> None:

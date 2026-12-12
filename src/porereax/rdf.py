@@ -13,6 +13,7 @@ from porereax.meta_sampler import (
     _SAMPLER_INIT_PARAMS,
     AtomSampler,
     FrameData,
+    SamplerContext,
     _build_mol_dictionary,
     _validate_double_atoms,
 )
@@ -45,12 +46,7 @@ class RdfSampler(AtomSampler):
         pairs: list[tuple[dict, dict]],
         dimension: str,
         region: Region,
-        process_id: int,
-        atom_lib: dict[str, int],
-        masses: dict[str, float],
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
         num_bins: int,
         r_max: float,
     ) -> None:
@@ -72,18 +68,7 @@ class RdfSampler(AtomSampler):
             atoms.append(atom1)
             atoms.append(atom2)
 
-        super().__init__(
-            name_out,
-            atoms,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, atoms, dimension, region, context)
         self._input.update(
             {
                 "num_bins": num_bins,
@@ -96,10 +81,18 @@ class RdfSampler(AtomSampler):
         for pair in pairs:
             pair_A, pair_B = pair
             identifier_A = _build_mol_dictionary(
-                pair_A["atom"], pair_A.get("bonds", None), atom_lib, "RDF Sampler", True
+                pair_A["atom"],
+                pair_A.get("bonds", None),
+                context.atom_lib,
+                "RDF Sampler",
+                True,
             )[0]
             identifier_B = _build_mol_dictionary(
-                pair_B["atom"], pair_B.get("bonds", None), atom_lib, "RDF Sampler", True
+                pair_B["atom"],
+                pair_B.get("bonds", None),
+                context.atom_lib,
+                "RDF Sampler",
+                True,
             )[0]
             pair_key = f"{identifier_A}-{identifier_B}"
             self._pairs[pair_key] = (identifier_A, identifier_B)

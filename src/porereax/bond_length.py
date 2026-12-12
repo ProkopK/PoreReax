@@ -8,7 +8,12 @@ histograms (in Angstroms) or ReaxFF bond order histograms for specified bonds.
 import numpy as np
 
 import porereax.utils as utils
-from porereax.meta_sampler import _BOND_SAMPLER_INIT_PARAMS, BondSampler, FrameData
+from porereax.meta_sampler import (
+    _BOND_SAMPLER_INIT_PARAMS,
+    BondSampler,
+    FrameData,
+    SamplerContext,
+)
 from porereax.regions import Region
 from porereax.utils import Substitution
 
@@ -33,12 +38,7 @@ class BondLengthSampler(BondSampler):
         bonds: list[dict],
         dimension: str,
         region: Region,
-        process_id: int,
-        atom_lib: dict[str, int],
-        masses: dict[str, float],
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
         num_bins: int,
         range: tuple[float, float],
     ) -> None:
@@ -62,18 +62,7 @@ class BondLengthSampler(BondSampler):
             )
         self._num_bins = num_bins
         self._range = range
-        super().__init__(
-            name_out,
-            bonds,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, bonds, dimension, region, context)
         self._input.update(
             {
                 "num_bins": num_bins,

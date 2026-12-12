@@ -9,7 +9,12 @@ sampling all angles formed by the central atom B.
 import numpy as np
 
 import porereax.utils as utils
-from porereax.meta_sampler import _ATOM_SAMPLER_INIT_PARAMS, AtomSampler, FrameData
+from porereax.meta_sampler import (
+    _ATOM_SAMPLER_INIT_PARAMS,
+    AtomSampler,
+    FrameData,
+    SamplerContext,
+)
 from porereax.regions import Region
 from porereax.utils import Substitution
 
@@ -35,12 +40,7 @@ class AngleSampler(AtomSampler):
         atoms: list[dict],
         dimension: str,
         region: Region,
-        process_id: int,
-        atom_lib: dict[str, int],
-        masses: dict[str, float],
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
         num_bins: int,
         angle: str,
     ) -> None:
@@ -61,29 +61,18 @@ class AngleSampler(AtomSampler):
                 )
             angle_atoms = angle.split("-")
             for atom in angle_atoms:
-                if atom not in atom_lib:
+                if atom not in context.atom_lib:
                     raise ValueError(
                         "AngleSampler 'angle' parameter contains unknown atom "
                         f"identifier '{atom}'."
                     )
-            angle_list = [atom_lib[atom] for atom in angle_atoms]
+            angle_list = [context.atom_lib[atom] for atom in angle_atoms]
         else:
             angle_list = []
         self._angle = angle_list
         self._num_bins = num_bins
         self._range = (0, 180)
-        super().__init__(
-            name_out,
-            atoms,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, atoms, dimension, region, context)
         self._input.update(
             {"num_bins": num_bins, "range": self._range, "angle": angle_list}
         )

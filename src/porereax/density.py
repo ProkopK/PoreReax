@@ -37,6 +37,7 @@ from porereax.meta_sampler import (
     AtomSampler,
     BondSampler,
     FrameData,
+    SamplerContext,
     _build_mol_dictionary,
     _validate_double_atoms,
 )
@@ -355,12 +356,7 @@ class DensitySampler(AtomSampler):
         atoms: list[dict],
         dimension: Dimension,
         region: Region,
-        process_id: int,
-        atom_lib: dict[str, int],
-        masses: dict[str, float],
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
         num_bins: int,
         direction: str,
         conditions: dict | None = None,
@@ -376,18 +372,7 @@ class DensitySampler(AtomSampler):
         self._num_bins = num_bins
         self._direction = direction
         self._conditions = conditions
-        super().__init__(
-            name_out,
-            atoms,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, atoms, dimension, region, context)
         self._input.update(
             {
                 "num_bins": num_bins,
@@ -401,9 +386,9 @@ class DensitySampler(AtomSampler):
             self._data[identifier] = _setup_data_structure(
                 self._dimension,
                 self._direction,
-                num_frames,
+                context.num_frames,
                 self._num_bins,
-                box,
+                context.box,
                 "DensitySampler",
                 self._system_properties,
             )
@@ -517,12 +502,7 @@ class BondDensitySampler(BondSampler):
         bonds: list[dict],
         dimension: Dimension,
         region: Region,
-        process_id: int,
-        atom_lib: dict[str, int],
-        masses: dict[str, float],
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
         num_bins: int,
         direction: str,
         conditions: dict | None = None,
@@ -537,18 +517,7 @@ class BondDensitySampler(BondSampler):
         self._num_bins = num_bins
         self._direction = direction
         self._conditions = conditions
-        super().__init__(
-            name_out,
-            bonds,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, bonds, dimension, region, context)
         self._input.update(
             {
                 "num_bins": num_bins,
@@ -562,9 +531,9 @@ class BondDensitySampler(BondSampler):
             self._data[identifier] = _setup_data_structure(
                 self._dimension,
                 self._direction,
-                num_frames,
+                context.num_frames,
                 self._num_bins,
-                box,
+                context.box,
                 "BondDensitySampler",
                 self._system_properties,
             )
@@ -642,12 +611,7 @@ class ReactionSampler(AtomSampler):
         reactions: list[tuple[dict | None, dict | None]],
         dimension: Dimension,
         region: Region,
-        process_id: int,
-        atom_lib: dict[str, int],
-        masses: dict[str, float],
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
         num_bins: int,
         direction: str,
         position: Literal["center", "reactant", "product"],
@@ -677,18 +641,7 @@ class ReactionSampler(AtomSampler):
             if product is not None:
                 atoms.append(product)
 
-        super().__init__(
-            name_out,
-            atoms,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, atoms, dimension, region, context)
         self._input.update(
             {
                 "num_bins": num_bins,
@@ -705,7 +658,7 @@ class ReactionSampler(AtomSampler):
                 _build_mol_dictionary(
                     reactant["atom"],
                     reactant.get("bonds", None),
-                    atom_lib,
+                    context.atom_lib,
                     "Reaction Sampler",
                     True,
                 )[0]
@@ -716,7 +669,7 @@ class ReactionSampler(AtomSampler):
                 _build_mol_dictionary(
                     product["atom"],
                     product.get("bonds", None),
-                    atom_lib,
+                    context.atom_lib,
                     "Reaction Sampler",
                     True,
                 )[0]
@@ -728,9 +681,9 @@ class ReactionSampler(AtomSampler):
             self._data[reaction_key] = _setup_data_structure(
                 self._dimension,
                 self._direction,
-                num_frames - 1,
+                context.num_frames - 1,
                 self._num_bins,
-                box,
+                context.box,
                 "ReactionSampler",
                 self._system_properties,
             )
