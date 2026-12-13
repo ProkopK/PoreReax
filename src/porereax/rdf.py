@@ -6,11 +6,14 @@ specified atom pairs.
 """
 
 import numpy as np
+from ovito.data import CutoffNeighborFinder
 
 from porereax.meta_sampler import (
     _NAME_OUT_PARAM,
     _SAMPLER_INIT_PARAMS,
     AtomSampler,
+    FrameData,
+    SamplerContext,
     _build_mol_dictionary,
     _validate_double_atoms,
 )
@@ -40,18 +43,13 @@ class RdfSampler(AtomSampler):
     def __init__(
         self,
         name_out: str,
-        pairs: list,
+        pairs: list[tuple[dict, dict]],
         dimension: str,
         region: Region,
-        process_id: int,
-        atom_lib: dict,
-        masses: dict,
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
         num_bins: int,
         r_max: float,
-    ):
+    ) -> None:
         if not isinstance(num_bins, (int)) or num_bins <= 0:
             raise ValueError(
                 "RdfSampler requires a positive integer 'num_bins' parameter."
@@ -70,18 +68,7 @@ class RdfSampler(AtomSampler):
             atoms.append(atom1)
             atoms.append(atom2)
 
-        super().__init__(
-            name_out,
-            atoms,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, atoms, dimension, region, context)
         self._input.update(
             {
                 "num_bins": num_bins,
@@ -90,14 +77,22 @@ class RdfSampler(AtomSampler):
         )
 
         # Build pair identifiers and setup data structures for each pair
-        self._pairs = {}
+        self._pairs: dict[str, tuple[str, str]] = {}
         for pair in pairs:
             pair_A, pair_B = pair
             identifier_A = _build_mol_dictionary(
-                pair_A["atom"], pair_A.get("bonds", None), atom_lib, "RDF Sampler", True
+                pair_A["atom"],
+                pair_A.get("bonds", None),
+                context.atom_lib,
+                "RDF Sampler",
+                True,
             )[0]
             identifier_B = _build_mol_dictionary(
-                pair_B["atom"], pair_B.get("bonds", None), atom_lib, "RDF Sampler", True
+                pair_B["atom"],
+                pair_B.get("bonds", None),
+                context.atom_lib,
+                "RDF Sampler",
+                True,
             )[0]
             pair_key = f"{identifier_A}-{identifier_B}"
             self._pairs[pair_key] = (identifier_A, identifier_B)
@@ -114,28 +109,16 @@ class RdfSampler(AtomSampler):
             }
         self._input["pairs"] = self._pairs
 
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict,
-        molecule_bond_atoms: dict,
-        bond_mask: dict,
-        frame: object,
-        bond_enum: object,
-        positions_transformed: np.ndarray,
-    ):
-        from ovito.data import CutoffNeighborFinder
-
+    def sample(self, data: FrameData) -> None:
         # Create CutoffNeighborFinder for efficient neighbor search
-        finder = CutoffNeighborFinder(self._r_max, frame)
+        finder = CutoffNeighborFinder(self._r_max, data.frame)
 
-        positions = frame.particles.positions.array
-        position_mask = self._region(positions)
+        position_mask = self._region(data.positions)
 
         for pair_key, (identifier_A, identifier_B) in self._pairs.items():
             # Get atom indices for both types
-            atom_mask_A = molecule_mask[identifier_A] & position_mask
-            atom_mask_B = molecule_mask[identifier_B] & position_mask
+            atom_mask_A = data.molecule_mask[identifier_A] & position_mask
+            atom_mask_B = data.molecule_mask[identifier_B] & position_mask
             atom_indices_A = np.where(atom_mask_A)[0]
             atom_indices_B = np.where(atom_mask_B)[0]
 

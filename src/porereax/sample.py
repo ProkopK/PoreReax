@@ -13,28 +13,41 @@ import itertools
 import logging
 import multiprocessing as mp
 import os
-import sys
-from typing import Literal
+from collections.abc import Sequence
+from typing import Any, Literal
 
 import numpy as np
-from numpy.typing import NDArray
+from ovito.data import BondsEnumerator, DataCollection
+from ovito.io import import_file
+from ovito.modifiers import LoadTrajectoryModifier
+from ovito.pipeline import Pipeline
 
 from porereax.angle import AngleSampler
 from porereax.bond_length import BondLengthSampler
 from porereax.charge import ChargeSampler
-from porereax.density import BondDensitySampler, DensitySampler, ReactionSampler
-from porereax.meta_sampler import Sampler
+from porereax.density import (
+    BondDensitySampler,
+    DensitySampler,
+    Dimension,
+    ReactionSampler,
+)
+from porereax.meta_sampler import BondSampler, FrameData, Sampler, SamplerContext
 from porereax.molecule_structure import MoleculeStructureSampler
 from porereax.rdf import RdfSampler
 from porereax.regions import Region
-from porereax.utils import _neighbor_atoms_excluding, read_pore_yml
+from porereax.utils import StrPath, _neighbor_atoms_excluding, read_pore_yml
 
 logger = logging.getLogger(__name__)
 
 
 def _matches_bond_spec(
-    neighbor_atoms, atom_types, specs, bond_topology, bond_enum, parent_atom
-):
+    neighbor_atoms: np.ndarray,
+    atom_types: np.ndarray,
+    specs: list[dict],
+    bond_topology: np.ndarray,
+    bond_enum: BondsEnumerator,
+    parent_atom: int,
+) -> bool:
     """
     Check whether the bonded neighbours of an atom can be matched, one-to-one,
     to a list of required nested bonding-environment specs.
@@ -77,8 +90,13 @@ def _matches_bond_spec(
 
 
 def _matches_single_spec(
-    neighbor, spec, atom_types, bond_topology, bond_enum, parent_atom
-):
+    neighbor: int,
+    spec: dict,
+    atom_types: np.ndarray,
+    bond_topology: np.ndarray,
+    bond_enum: BondsEnumerator,
+    parent_atom: int,
+) -> bool:
     """
     Check whether one bonded neighbour satisfies one required nested spec.
 
@@ -126,6 +144,138 @@ def _matches_single_spec(
     return True
 
 
+def _validate_atom_lib(atom_lib: dict[str, int]) -> None:
+    """
+    Raise if `atom_lib` is not a one-to-one dict of atom names to type IDs.
+    """
+    if not isinstance(atom_lib, dict):
+        raise TypeError("atom_lib must be a dictionary mapping atom names to types.")
+    if len(set(atom_lib.values())) != len(atom_lib):
+        raise ValueError(
+            "atom_lib must have a one-to-one mapping of atom names to types."
+        )
+
+
+def _validate_masses(masses: dict[str, float], atom_lib: dict[str, int]) -> None:
+    """
+    Raise if `masses` is not a dict with exactly the atom names of `atom_lib`.
+    """
+    if not isinstance(masses, dict):
+        raise TypeError("masses must be a dictionary mapping atom names to masses.")
+    if set(masses.keys()) != set(atom_lib.keys()):
+        raise ValueError("masses keys must match atom_lib keys.")
+
+
+def _load_pipeline(trajectory_file: StrPath, bond_file: StrPath | None) -> Pipeline:
+    """
+    Create an OVITO pipeline for a LAMMPS trajectory and an optional bond file.
+
+    Parameters
+    ----------
+    trajectory_file : str or os.PathLike
+        Path to the trajectory file.
+    bond_file : str or os.PathLike or None
+        Path to the ReaxFF bond file, loaded on top of the trajectory.
+
+    Returns
+    -------
+    pipeline : ovito.pipeline.Pipeline
+        Pipeline yielding particles and bonds for every frame.
+    """
+    if not os.path.isfile(trajectory_file):
+        raise FileNotFoundError(f"Trajectory file '{trajectory_file}' not found.")
+    pipeline = import_file(trajectory_file)
+    if bond_file:
+        if not os.path.isfile(bond_file):
+            raise FileNotFoundError(f"Bond file '{bond_file}' not found.")
+        bond_modifier = LoadTrajectoryModifier()
+        bond_modifier.source.load(bond_file)
+        pipeline.modifiers.append(bond_modifier)
+    return pipeline
+
+
+def _validate_trajectory(frame: DataCollection, atom_lib: dict[str, int]) -> None:
+    """
+    Raise if `frame` has no particles, no bonds, or atom types missing from
+    `atom_lib`.
+
+    Parameters
+    ----------
+    frame : ovito.data.DataCollection
+        A computed frame of the trajectory, usually the first one.
+    atom_lib : dict
+        Library mapping atom names to types.
+    """
+    if frame.particles.count == 0:
+        raise ValueError("No particles found in the trajectory file.")
+    if frame.particles.bonds is None:
+        raise ValueError(
+            "No bonds found. Ensure bond_file is provided or the "
+            "trajectory contains bond data."
+        )
+    type_set = {int(t) for t in np.asarray(frame.particles.particle_types)}
+    atom_type_set = set(atom_lib.values())
+    if not type_set <= atom_type_set:
+        raise ValueError(
+            f"Atom types in trajectory {sorted(type_set)} do not match "
+            f"those in atom_lib {sorted(atom_type_set)}. Types missing "
+            f"from atom_lib: {sorted(type_set - atom_type_set)}."
+        )
+
+
+def _select_frames(start_end_nthframe: tuple[int, int, int], num_frames: int) -> range:
+    """
+    Validate `(start, end, nth)` against the trajectory length and return the
+    indices of the frames to sample. An `end` of -1 means the last frame.
+
+    Parameters
+    ----------
+    start_end_nthframe : tuple
+        Tuple (start_frame, end_frame, nth_frame) as given by the user.
+    num_frames : int
+        Total number of frames in the trajectory.
+
+    Returns
+    -------
+    frames : range
+        Frame indices to sample.
+    """
+    start, end, nth = start_end_nthframe
+    last = num_frames - 1 if end == -1 else end
+    if not 0 <= start <= last < num_frames or nth < 1:
+        raise ValueError(
+            f"Invalid start_end frame range. The trajectory has {num_frames} "
+            f"frames and the provided range is {tuple(start_end_nthframe)}."
+        )
+    return range(start, last + 1, nth)
+
+
+def _resolve_num_cores(num_cores: int, num_frames: int) -> int:
+    """
+    Return how many worker processes to use: the requested `num_cores` if it
+    fits, otherwise the maximum available (respecting cluster job limits and
+    never more than one process per frame).
+
+    Parameters
+    ----------
+    num_cores : int
+        Requested number of cores, 0 for the maximum available.
+    num_frames : int
+        Number of frames to sample.
+    """
+    cluster_tasks = (
+        os.getenv("SLURM_NTASKS")
+        or os.getenv("PBS_NP")
+        or os.getenv("LSB_DJOB_NUMPROC")
+        or os.getenv("NSLOTS")
+    )
+    if cluster_tasks:
+        max_cores = min(mp.cpu_count(), int(cluster_tasks), num_frames)
+    else:
+        max_cores = min(mp.cpu_count() - 1, num_frames)
+    return num_cores if num_cores and num_cores <= max_cores else max_cores
+
+
 class Sample:
     """
     Class to manage sampling of molecular trajectories.
@@ -149,19 +299,15 @@ class Sample:
 
     def __init__(
         self,
-        atom_lib: dict,
-        masses: dict,
-        trajectory_file: str,
-        bond_file: str | None = None,
-        system: str | None = None,
+        atom_lib: dict[str, int],
+        masses: dict[str, float],
+        trajectory_file: StrPath,
+        bond_file: StrPath | None = None,
+        system: StrPath | None = None,
         start_end_nthframe: tuple[int, int, int] = (0, -1, 1),
-    ):
+    ) -> None:
         """
         Initialise Sample instance.
-
-        To create a Sample instance, ensure that the 'ovito' module is not
-        already imported in the current Python session, as it may lead to
-        conflicts during parallel processing.
 
         Parameters
         ----------
@@ -169,269 +315,49 @@ class Sample:
             Library mapping atom names to types.
         masses : dict
             Dictionary mapping atom names to their masses.
-        trajectory_file : str
+        trajectory_file : str or os.PathLike
             Path to the trajectory file.
-        bond_file : str, optional
+        bond_file : str or os.PathLike, optional
             Path to the bond file.
-        system : str, optional
+        system : str or os.PathLike, optional
             Path to a pore YAML file describing the system geometry. Required
             for the 'Pore1D' and 'Pore2D' density dimensions.
         start_end_nthframe : tuple, optional
             Tuple specifying (start_frame, end_frame, nth_frame) for sampling.
         """
-        if "forkserver" in mp.get_all_start_methods():
-            ctx = mp.get_context("forkserver")
-        elif "spawn" in mp.get_all_start_methods():
-            ctx = mp.get_context("spawn")
-        else:
-            ctx = mp.get_context("fork")
-            if "ovito" in sys.modules:
-                raise RuntimeError(
-                    "The 'ovito' module is already imported. Please remove it from the "
-                    "loaded modules to avoid conflicts during parallel processing. "
-                    "This is necessary because the OS does not support the "
-                    "'spawn' start method."
-                )
-        with ctx.Pool(1) as pool:
-            num_particles, num_frames, box = pool.apply_async(
-                self._get_trajectory_data,
-                (
-                    trajectory_file,
-                    bond_file,
-                    atom_lib,
-                ),
-            ).get()
-
-        logger.info(
-            f"Trajectory has {num_particles} particles and {num_frames} frames."
-        )
-
-        start_frame, end_frame, nth_frame = start_end_nthframe
-
-        self._init_helper(
-            atom_lib,
-            masses,
-            trajectory_file,
-            bond_file,
-            system,
-            start_frame,
-            end_frame,
-            nth_frame,
-            num_particles,
-            num_frames,
-            box,
-        )
-
-    def _init_helper(
-        self,
-        atom_lib,
-        masses,
-        trajectory_file,
-        bond_file,
-        system,
-        start_frame,
-        end_frame,
-        nth_frame,
-        num_particles,
-        num_frames,
-        box,
-    ):
-        """
-        Helper function to initialise Sample instance.
-
-        Parameters
-        ----------
-        atom_lib : dict
-            Library mapping atom names to types.
-        masses : dict
-            Dictionary mapping atom names to their masses.
-        trajectory_file : str
-            Path to the trajectory file.
-        bond_file : str, optional
-            Path to the bond file.
-        system : str, optional
-            Path to a pore YAML file describing the system geometry. Required
-            for the 'Pore1D' and 'Pore2D' density dimensions.
-        start_frame : int
-            Starting frame for sampling.
-        end_frame : int
-            Ending frame for sampling.
-        nth_frame : int
-            Step size for frame sampling.
-        num_particles : int
-            Number of particles in the trajectory.
-        num_frames : int
-            Total number of frames in the trajectory.
-        box : np.ndarray
-            Simulation box dimensions.
-        """
+        _validate_atom_lib(atom_lib)
+        _validate_masses(masses, atom_lib)
         self.trajectory_file = os.path.abspath(trajectory_file)
         self.bond_file = os.path.abspath(bond_file) if bond_file else None
-        self.system = system  # is only used to pass to the subprocesses
+        pipeline = _load_pipeline(self.trajectory_file, self.bond_file)
+        first_frame = pipeline.compute(0)
+        _validate_trajectory(first_frame, atom_lib)
 
-        self.sampler_inputs = {
-            "charge_samplers": [],
-            "density_samplers": [],
-            "bond_density_samplers": [],
-            "angle_samplers": [],
-            "bond_length_samplers": [],
-            "molecule_structure_samplers": [],
-            "rdf_samplers": [],
-            "reaction_samplers": [],
-        }
-        # Registry mapping sampler_inputs key -> (SamplerClass, kind, extra_kwarg_keys)
-        self._SAMPLER_REGISTRY = {
-            "charge_samplers": (ChargeSampler, "atom", ["atoms", "range"]),
-            "density_samplers": (
-                DensitySampler,
-                "atom",
-                ["atoms", "num_bins", "direction", "conditions"],
-            ),
-            "bond_density_samplers": (
-                BondDensitySampler,
-                "bond",
-                ["bonds", "num_bins", "direction", "conditions"],
-            ),
-            "angle_samplers": (AngleSampler, "atom", ["atoms", "num_bins", "angle"]),
-            "bond_length_samplers": (
-                BondLengthSampler,
-                "bond",
-                ["bonds", "num_bins", "range"],
-            ),
-            "molecule_structure_samplers": (
-                MoleculeStructureSampler,
-                "atom",
-                ["steps"],
-            ),
-            "rdf_samplers": (RdfSampler, "atom", ["pairs", "num_bins", "r_max"]),
-            "reaction_samplers": (
-                ReactionSampler,
-                "atom",
-                ["reactions", "num_bins", "direction", "position"],
-            ),
-        }
+        assert pipeline.source is not None
+        num_frames = pipeline.source.num_frames
+        logger.info(
+            f"Trajectory has {first_frame.particles.count} particles and "
+            f"{num_frames} frames."
+        )
 
-        self.samplers: list[Sampler] = []
-        self.molecules = {}
-        self.bonds = {}
-
-        # Check atom library
-        if not isinstance(atom_lib, dict):
-            raise TypeError(
-                "atom_lib must be a dictionary mapping atom names to types."
-            )
-        if len(atom_lib) != len(set(atom_lib.values())) or len(atom_lib) != len(
-            set(atom_lib.keys())
-        ):
-            raise ValueError(
-                "atom_lib must have a one-to-one mapping of atom names to types."
-            )
-        self.type_to_name = {v: k for k, v in atom_lib.items()}
         self.name_to_type = atom_lib
-
-        # Check and set masses
-        if not isinstance(masses, dict):
-            raise TypeError("masses must be a dictionary mapping atom names to masses.")
-        if set(masses.keys()) != set(atom_lib.keys()):
-            raise ValueError("masses keys must match atom_lib keys.")
+        self.type_to_name = {v: k for k, v in atom_lib.items()}
         self.masses = masses
-
-        # Validate start and end frame values
-        if (
-            (start_frame < 0)
-            or (end_frame < -1)
-            or (start_frame > end_frame and end_frame != -1)
-            or (start_frame >= num_frames)
-            or (end_frame >= num_frames)
-        ):
-            raise ValueError(
-                f"Invalid start_end frame range. The trajectory has "
-                f"{num_frames} frames and the provided range is "
-                f"({start_frame}, {end_frame})."
-            )
-
-        self.start_frame = start_frame
-        self.end_frame = end_frame if end_frame != -1 else num_frames - 1
-        self.nth_frame = nth_frame
-        self.num_particles = num_particles
-        self.box = box
-        self.frames = range(self.start_frame, self.end_frame + 1, self.nth_frame)
-        self.num_frames = len(self.frames)
-
+        self.frames: Sequence[int] = _select_frames(start_end_nthframe, num_frames)
+        self.num_particles = first_frame.particles.count
+        self.box = np.diagonal(np.asarray(first_frame.cell))
         self.system_properties = read_pore_yml(system) if system else None
 
-    @staticmethod
-    def _get_trajectory_data(trajectory_file, bond_file, atom_lib):
-        """
-        Extract trajectory metadata using Ovito.
-
-        Parameters
-        ----------
-        trajectory_file : str
-            Path to the trajectory file.
-        bond_file : str, optional
-            Path to the bond file.
-        atom_lib : dict
-            Library mapping atom names to types.
-
-        Returns
-        -------
-        num_particles : int
-            Number of particles in the trajectory.
-        num_frames : int
-            Total number of frames in the trajectory.
-        box : np.ndarray
-            Simulation box dimensions.
-        """
-        os.environ["OVITO_THREAD_COUNT"] = "1"
-
-        from ovito.io import import_file
-        from ovito.modifiers import LoadTrajectoryModifier
-
-        # Load trajectory
-        if not os.path.isfile(trajectory_file):
-            raise FileNotFoundError(f"Trajectory file '{trajectory_file}' not found.")
-        pipeline = import_file(trajectory_file)
-        if bond_file:
-            if not os.path.isfile(bond_file):
-                raise FileNotFoundError(f"Bond file '{bond_file}' not found.")
-            bond_modifier = LoadTrajectoryModifier()
-            bond_modifier.source.load(bond_file)
-            pipeline.modifiers.append(bond_modifier)
-
-        # Get and validate trajectory meta data
-        first_frame = pipeline.compute()
-        if first_frame.particles.count == 0:
-            raise ValueError("No particles found in the trajectory file.")
-        if first_frame.particles.bonds is None:
-            raise ValueError(
-                "No bonds found. Ensure bond_file is provided or the "
-                "trajectory contains bond data."
-            )
-        type_set = {int(t) for t in first_frame.particles.particle_types.array}
-        atom_type_set = set(atom_lib.values())
-        if type_set > atom_type_set:
-            raise ValueError(
-                f"Atom types in trajectory {sorted(type_set)} do not match "
-                f"those in atom_lib {sorted(atom_type_set)}. Types missing "
-                f"from atom_lib: {sorted(type_set - atom_type_set)}."
-            )
-
-        num_particles = first_frame.particles.count
-        if pipeline.source is None:
-            raise ValueError(
-                "Pipeline source is None. Make sure the trajectory file is "
-                "valid and contains frames."
-            )
-        num_frames = pipeline.source.num_frames
-        box = np.diagonal(first_frame.cell.matrix)
-
-        return num_particles, num_frames, box
+        # (SamplerClass, constructor kwargs) per add_*_sampling call
+        self.sampler_inputs: list[tuple[type[Sampler], dict]] = []
+        self.samplers: list[Sampler] = []
+        self.molecules: dict[str, dict] = {}
+        self.bonds: dict[str, dict] = {}
 
     # --------------------------- Add Sampler Methods ---------------------------
     def add_molecule_structure_sampling(
         self, name_out: str, region: Region = "Box", steps: int = 1
-    ):
+    ) -> None:
         """
         Add sampling for molecule structures to analyse the bonding of atoms
         and identify substructures.
@@ -457,15 +383,15 @@ class Sample:
             "region": region,
             "steps": steps,
         }
-        self.sampler_inputs["molecule_structure_samplers"].append(inputs)
+        self.sampler_inputs.append((MoleculeStructureSampler, inputs))
 
     def add_charge_sampling(
         self,
         name_out: str,
         atoms: list[dict],
         region: Region = "Box",
-        range=(-2.0, 2.0),
-    ):
+        range: tuple[float, float] = (-2.0, 2.0),
+    ) -> None:
         """
         Add sampling for charge distribution of the central atom in the
         specified atom structures.
@@ -499,18 +425,18 @@ class Sample:
             "region": region,
             "range": range,
         }
-        self.sampler_inputs["charge_samplers"].append(inputs)
+        self.sampler_inputs.append((ChargeSampler, inputs))
 
     def add_density_sampling(
         self,
         name_out: str,
         atoms: list[dict],
-        dimension: str,
+        dimension: Dimension,
         region: Region = "Box",
-        num_bins=200,
-        direction="z",
+        num_bins: int = 200,
+        direction: str = "z",
         conditions: dict | None = None,
-    ):
+    ) -> None:
         """
         Add sampling for time or position density distribution of the
         specified atom structures. For positional sampling the position of
@@ -573,16 +499,16 @@ class Sample:
             "direction": direction,
             "conditions": conditions if conditions is not None else {},
         }
-        self.sampler_inputs["density_samplers"].append(inputs)
+        self.sampler_inputs.append((DensitySampler, inputs))
 
     def add_angle_sampling(
         self,
         name_out: str,
         atoms: list[dict],
         region: Region = "Box",
-        num_bins=180,
-        angle="all",
-    ):
+        num_bins: int = 180,
+        angle: str = "all",
+    ) -> None:
         """
         Add sampling for angle distribution of the specified atom structures.
         The angle is defined by the central atom and its bonded atoms.
@@ -624,18 +550,18 @@ class Sample:
             "num_bins": num_bins,
             "angle": angle,
         }
-        self.sampler_inputs["angle_samplers"].append(inputs)
+        self.sampler_inputs.append((AngleSampler, inputs))
 
     def add_bond_density_sampling(
         self,
         name_out: str,
         bonds: list[dict],
-        dimension: str,
+        dimension: Dimension,
         region: Region = "Box",
-        num_bins=200,
-        direction="z",
+        num_bins: int = 200,
+        direction: str = "z",
         conditions: dict | None = None,
-    ):
+    ) -> None:
         """
         Add sampling for time or position density distribution of the
         specified bonds. For positional sampling the position of the bond
@@ -699,7 +625,7 @@ class Sample:
             "direction": direction,
             "conditions": conditions if conditions is not None else {},
         }
-        self.sampler_inputs["bond_density_samplers"].append(inputs)
+        self.sampler_inputs.append((BondDensitySampler, inputs))
 
     def add_bond_length_sampling(
         self,
@@ -707,9 +633,9 @@ class Sample:
         bonds: list[dict],
         dimension: Literal["Bond Length", "Bond Order"] = "Bond Length",
         region: Region = "Box",
-        num_bins=200,
-        range=(0.0, 3.0),
-    ):
+        num_bins: int = 200,
+        range: tuple[float, float] = (0.0, 3.0),
+    ) -> None:
         """
         Add sampling for bond length or bond order distribution of the specified bonds.
 
@@ -753,16 +679,16 @@ class Sample:
             "num_bins": num_bins,
             "range": range,
         }
-        self.sampler_inputs["bond_length_samplers"].append(inputs)
+        self.sampler_inputs.append((BondLengthSampler, inputs))
 
     def add_rdf_sampling(
         self,
         name_out: str,
         pairs: list[tuple[dict, dict]],
         region: Region = "Box",
-        num_bins=200,
-        r_max=7.0,
-    ):
+        num_bins: int = 200,
+        r_max: float = 7.0,
+    ) -> None:
         """
         Add sampling for radial distribution function (RDF) of the specified atom pairs.
 
@@ -798,18 +724,18 @@ class Sample:
             "num_bins": num_bins,
             "r_max": r_max,
         }
-        self.sampler_inputs["rdf_samplers"].append(inputs)
+        self.sampler_inputs.append((RdfSampler, inputs))
 
     def add_reaction_sampling(
         self,
         name_out: str,
-        reactions: list[tuple],
-        dimension: str,
+        reactions: list[tuple[dict | None, dict | None]],
+        dimension: Dimension,
         region: Region = "Box",
-        num_bins=200,
-        direction="z",
-        position="center",
-    ):
+        num_bins: int = 200,
+        direction: str = "z",
+        position: Literal["center", "reactant", "product"] = "center",
+    ) -> None:
         """
         Add sampling for reaction events of the specified reactions.
 
@@ -870,87 +796,57 @@ class Sample:
             "direction": direction,
             "position": position,
         }
-        self.sampler_inputs["reaction_samplers"].append(inputs)
+        self.sampler_inputs.append((ReactionSampler, inputs))
 
-    def _add_sampler(self, sampler: Sampler):
+    def _init_samplers(self, process_id: int) -> None:
         """
-        Add a sampler to the Sample instance.
+        Create one instance of every registered sampler and collect the
+        molecules and bonds they need identified in each frame.
+
+        Replaces any samplers created before.
 
         Parameters
         ----------
-        sampler : Sampler
-            An instance of a Sampler subclass to be added
-        """
-        if not isinstance(sampler, Sampler):
-            raise TypeError("sampler must be an instance of Sampler class.")
-        self.samplers.append(sampler)
-
-    def _transform_positions(
-        self, positions: NDArray[np.float64]
-    ) -> NDArray[np.float64]:
-        if self.system_properties and self.system_properties["type"] == "cylinder":
-            # Coordinate transformation to cylindrical coordinates (r, phi, z)
-            center = self.system_properties["center"]
-            shifted_positions = positions[:, :2] - center[:2]
-            r = np.linalg.norm(shifted_positions, axis=1)
-            phi = np.arctan2(shifted_positions[:, 1], shifted_positions[:, 0])
-            z = positions[:, 2]
-            # For reservoir region calculate the distance from the wall
-            pore_range = self.system_properties["range"]
-            left_wall = pore_range[0]
-            right_wall = pore_range[1]
-            d = (
-                np.minimum(np.abs(z - left_wall), np.abs(z - right_wall))
-                * np.sign(z - left_wall)
-                * np.sign(z - right_wall)
-            )
-            return np.column_stack((r, phi, z, d))
-        else:
-            return positions
-
-    def _init_samplers(self, sampler_inputs, process_id):
-        """
-        Initialise samplers based on provided configurations.
-
-        Parameters
-        ----------
-        sampler_inputs : dict
-            Dictionary of sampler input configurations.
         process_id : int
-            Process ID for parallel sampling.
+            Process ID the samplers write their partial results for, -1 for
+            the main process.
         """
-        common_kwargs = {
-            "process_id": process_id,
-            "atom_lib": self.name_to_type,
-            "masses": self.masses,
-            "num_frames": self.num_frames,
-            "box": self.box,
-            "system_properties": self.system_properties,
-        }
+        context = SamplerContext(
+            process_id=process_id,
+            atom_lib=self.name_to_type,
+            masses=self.masses,
+            num_frames=len(self.frames),
+            box=self.box,
+            system_properties=self.system_properties,
+        )
+        self.samplers = []
+        self.molecules = {}
+        self.bonds = {}
+        for SamplerClass, inputs in self.sampler_inputs:
+            sampler = SamplerClass(**inputs, context=context)
+            if isinstance(sampler, BondSampler):
+                self.bonds.update(sampler.get_bonds())
+            self.molecules.update(sampler.get_mols())
+            self.samplers.append(sampler)
 
-        for sampler_type, sampler_configs in sampler_inputs.items():
-            if sampler_type not in self._SAMPLER_REGISTRY:
-                raise ValueError(f"Unknown sampler type: '{sampler_type}'")
-            SamplerClass, kind, extra_keys = self._SAMPLER_REGISTRY[sampler_type]
-            for cfg in sampler_configs:
-                kwargs = dict(
-                    name_out=cfg["name_out"],
-                    dimension=cfg["dimension"],
-                    region=cfg["region"],
-                    **common_kwargs,
-                    **{k: cfg[k] for k in extra_keys},
-                )
-                instance = SamplerClass(**kwargs)
+    def __getstate__(self) -> dict[str, Any]:
+        """
+        Return the state pickled for worker processes.
 
-                # Add sampler instance to the list of samplers
-                if kind == "bond":
-                    self.bonds.update(instance.get_bonds())
-                self.molecules.update(instance.get_mols())
-                self._add_sampler(instance)
+        Sampler instances are left out: they can hold unpicklable region
+        closures, and every worker creates its own anyway.
+        """
+        state = self.__dict__.copy()
+        for runtime_attribute in ("samplers", "molecules", "bonds"):
+            del state[runtime_attribute]
+        return state
 
     def sample(self, is_parallel: bool = True, num_cores: int = 0) -> None:
         """
         Execute the sampling process.
+
+        In parallel mode, the calling script must protect its entry point
+        with ``if __name__ == "__main__":``, as the worker processes import it.
 
         Parameters
         ----------
@@ -959,151 +855,57 @@ class Sample:
         num_cores : int, optional
             Number of CPU cores to use for parallel processing.
         """
-        # Determine number of cores to use
-        avail_cores = mp.cpu_count()
-        cluster_tasks = (
-            os.getenv("SLURM_NTASKS")
-            or os.getenv("PBS_NP")
-            or os.getenv("LSB_DJOB_NUMPROC")
-            or os.getenv("NSLOTS")
+        num_cores = (
+            _resolve_num_cores(num_cores, len(self.frames)) if is_parallel else 1
         )
-        cluster_tasks = int(cluster_tasks) if cluster_tasks else None
-        max_cores = (
-            min(avail_cores, cluster_tasks, self.num_frames)
-            if cluster_tasks
-            else min(avail_cores - 1, self.num_frames)
-        )
-        num_cores = num_cores if num_cores and num_cores <= max_cores else max_cores
 
         # Run initialisation of samplers in the main process to catch any
         # potential issues before spawning subprocesses
-        self._init_samplers(self.sampler_inputs, process_id=-1)
+        self._init_samplers(process_id=-1)
 
-        if is_parallel and num_cores > 1:
-            frames_per_core = np.array_split(self.frames, num_cores)
-            start_end_nthframe_list = [
-                (frames[0], frames[-1], 1) for frames in frames_per_core
+        if num_cores > 1:
+            frame_chunks = [
+                chunk.tolist() for chunk in np.array_split(self.frames, num_cores)
             ]
-            for i, (start_frame, end_frame, _) in enumerate(start_end_nthframe_list):
-                logger.info(f"Process {i}: frames {start_frame} to {end_frame}")
+            for process_id, frames in enumerate(frame_chunks):
+                logger.info(f"Process {process_id}: frames {frames[0]} to {frames[-1]}")
             logger.info(f"Starting parallel sampling with {num_cores} cores...")
-            if "forkserver" in mp.get_all_start_methods():
-                ctx = mp.get_context("forkserver")
-            elif "spawn" in mp.get_all_start_methods():
-                ctx = mp.get_context("spawn")
-            else:
-                ctx = mp.get_context("fork")
-                if "ovito" in sys.modules:
-                    raise RuntimeError(
-                        "The 'ovito' module is already imported. Please "
-                        "remove it from the loaded modules to avoid "
-                        "conflicts during parallel processing. This is "
-                        "necessary because the OS does not support the "
-                        "'spawn' start method."
-                    )
-            with ctx.Pool(num_cores) as pool:
-                results = [
-                    pool.apply_async(
-                        self._init_subprocess_sampler,
-                        (
-                            self.name_to_type,
-                            self.masses,
-                            self.trajectory_file,
-                            self.bond_file,
-                            self.system,
-                            start_end_nthframe_list[process_id],
-                            self.sampler_inputs,
-                            process_id,
-                            self.num_particles,
-                            np.inf,
-                            self.box,
-                        ),
-                    )
-                    for process_id in range(num_cores)
-                ]
-                pool.close()
-                # Re-raise any exception from a worker
-                for result in results:
-                    result.get()
-                pool.join()
+            # "spawn" starts every worker as a fresh interpreter, so an OVITO
+            # module already imported here cannot deadlock it (as it would
+            # with "fork" or "forkserver"). Workers inherit the environment
+            # before they import OVITO, so each one runs it single-threaded.
+            os.environ["OVITO_THREAD_COUNT"] = "1"
+            with mp.get_context("spawn").Pool(num_cores) as pool:
+                pool.starmap(self._sample_chunk, enumerate(frame_chunks))
             logger.info("Parallel sampling completed.")
         else:
             logger.info("Starting serial sampling...")
-            self._sample_helper()
+            self._sample_frames()
             logger.info("Serial sampling completed.")
 
         for sampler in self.samplers:
-            sampler.join_samplers(num_cores=num_cores if is_parallel else 1)
+            sampler.join_samplers(num_cores=num_cores)
 
-    @staticmethod
-    def _init_subprocess_sampler(
-        atom_lib,
-        masses,
-        trajectory_file,
-        bond_file,
-        system,
-        start_end_nthframe,
-        sampler_inputs,
-        process_id,
-        num_particles,
-        num_frames,
-        box,
-    ):
+    def _sample_chunk(self, process_id: int, frames: list[int]) -> None:
         """
-        Initialise and run sampling in a subprocess.
+        Sample `frames` in a worker process with samplers of its own.
 
-        This static method is designed to be called within a subprocess for
-        parallel sampling.
+        Runs on the worker's unpickled copy of this instance.
 
         Parameters
         ----------
-        atom_lib : dict
-            Library mapping atom names to types.
-        masses : dict
-            Dictionary mapping atom names to their masses.
-        trajectory_file : str
-            Path to the trajectory file.
-        bond_file : str, optional
-            Path to the bond file.
-        system : str, optional
-            Path to a pore YAML file describing the system geometry. Required
-            for the 'Pore1D' and 'Pore2D' density dimensions.
-        start_end_nthframe : tuple
-            Tuple specifying (start_frame, end_frame, nth_frame) for sampling.
-        sampler_inputs : dict
-            Dictionary of sampler input configurations.
         process_id : int
-            Process ID for parallel sampling.
-        num_particles : int
-            Number of particles in the trajectory.
-        box : np.ndarray
-            Simulation box dimensions.
-
-        Returns
-        -------
-        str
-            Completion message for the subprocess.
+            Process ID the samplers write their partial results for.
+        frames : list
+            Frame indices assigned to this worker.
         """
-        sample_instance = Sample.__new__(Sample)
-        start_frame, end_frame, nth_frame = start_end_nthframe
-        sample_instance._init_helper(
-            atom_lib,
-            masses,
-            trajectory_file,
-            bond_file,
-            system,
-            start_frame,
-            end_frame,
-            nth_frame,
-            num_particles,
-            num_frames,
-            box,
-        )
-        sample_instance._init_samplers(sampler_inputs, process_id)
-        sample_instance._sample_helper()
-        return f"Process {process_id} finished sampling."
+        self.frames = frames
+        self._init_samplers(process_id)
+        self._sample_frames()
 
-    def _group_molecules_by_atom_type(self):
+    def _group_molecules_by_atom_type(
+        self,
+    ) -> dict[int, list[tuple[str, list[list[int]] | None, list[dict] | None]]]:
         """
         Group registered molecule identifiers by their central atom type.
 
@@ -1139,7 +941,9 @@ class Sample:
             molecules_per_atom_type[atom_type] = candidates
         return molecules_per_atom_type
 
-    def _init_molecule_arrays(self):
+    def _init_molecule_arrays(
+        self,
+    ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
         """
         Allocate the per-molecule arrays that are reused (and reset every frame)
         while identifying molecules.
@@ -1165,12 +969,12 @@ class Sample:
 
     def _identify_molecules(
         self,
-        molecule_mask,
-        molecule_bond_atoms,
-        atom_types,
-        bond_topology,
-        bond_enum,
-    ):
+        molecule_mask: dict[str, np.ndarray],
+        molecule_bond_atoms: dict[str, np.ndarray],
+        atom_types: np.ndarray,
+        bond_topology: np.ndarray,
+        bond_enum: BondsEnumerator,
+    ) -> None:
         """
         Update molecule_mask and molecule_bond_atoms in place for the current frame.
 
@@ -1227,8 +1031,13 @@ class Sample:
                     molecule_bond_atoms[identifier][atom] = other_atoms
 
     def _identify_bonds(
-        self, bond_mask, bond_count, bond_topology, atom_types, molecule_mask
-    ):
+        self,
+        bond_mask: dict[str, np.ndarray],
+        bond_count: int,
+        bond_topology: np.ndarray,
+        atom_types: np.ndarray,
+        molecule_mask: dict[str, np.ndarray],
+    ) -> None:
         """
         Rebuild bond_mask in place for the current frame.
 
@@ -1270,35 +1079,24 @@ class Sample:
                 if molecule_mask[mol_A][atom_in_A] and molecule_mask[mol_B][atom_in_B]:
                     bond_mask[identifier][bond_id] = True
 
-    def _sample_helper(self):
+    def _sample_frames(self) -> None:
         """
-        Helper function to perform the sampling process.
+        Run every sampler over `self.frames` and save each sampler's result.
         """
-        os.environ["OVITO_THREAD_COUNT"] = "1"
-
-        from ovito.data import BondsEnumerator
-        from ovito.io import import_file
-        from ovito.modifiers import LoadTrajectoryModifier
-
-        # Load trajectory
-        self.pipeline = import_file(self.trajectory_file)
-        if self.bond_file:
-            bond_modifier = LoadTrajectoryModifier()
-            bond_modifier.source.load(self.bond_file)
-            self.pipeline.modifiers.append(bond_modifier)
+        pipeline = _load_pipeline(self.trajectory_file, self.bond_file)
 
         # Initialize molecule and bond data structures
         self._molecules_per_atom_type = self._group_molecules_by_atom_type()
         molecule_mask, molecule_bond_atoms = self._init_molecule_arrays()
-        bond_mask = {}
+        bond_mask: dict[str, np.ndarray] = {}
 
         # Loop over frames
-        for frame_idx in self.frames:
+        for frame_id, frame_idx in enumerate(self.frames):
             logger.debug(f"Processing frame {frame_idx}...")
-            frame = self.pipeline.compute(frame_idx)
-            atom_types = frame.particles.particle_types.array
+            frame = pipeline.compute(frame_idx)
+            atom_types = np.asarray(frame.particles.particle_types)
             bond_count = frame.particles.bonds.count
-            bond_topology = frame.particles.bonds.topology.array
+            bond_topology = np.asarray(frame.particles.bonds.topology)
             bond_enum = BondsEnumerator(frame.particles.bonds)
 
             # Identify molecules and bonds in the current frame
@@ -1315,21 +1113,18 @@ class Sample:
                 bond_mask, bond_count, bond_topology, atom_types, molecule_mask
             )
 
-            positions_transformed = self._transform_positions(
-                frame.particles.positions.array
-            )
-
             # Sampling
+            data = FrameData(
+                frame_id=frame_id,
+                frame=frame,
+                bond_enum=bond_enum,
+                molecule_mask=molecule_mask,
+                molecule_bond_atoms=molecule_bond_atoms,
+                bond_mask=bond_mask,
+                system_properties=self.system_properties,
+            )
             for sampler in self.samplers:
-                sampler.sample(
-                    frame_id=frame_idx - self.start_frame,
-                    molecule_mask=molecule_mask,
-                    molecule_bond_atoms=molecule_bond_atoms,
-                    bond_mask=bond_mask,
-                    frame=frame,
-                    bond_enum=bond_enum,
-                    positions_transformed=positions_transformed,
-                )
+                sampler.sample(data)
 
         for sampler in self.samplers:
             sampler.save_object()

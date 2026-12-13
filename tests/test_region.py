@@ -10,7 +10,7 @@ def test_region_no_yaml(sampler, tmp_path):
         atoms=atoms,
         region="Box",
     )
-    sampler._init_samplers(sampler.sampler_inputs, -1)
+    sampler._init_samplers(-1)
     with pytest.raises(
         ValueError,
         match="System properties must be provided for regions other than 'Box'",
@@ -20,7 +20,7 @@ def test_region_no_yaml(sampler, tmp_path):
             atoms=atoms,
             region="Pore",
         )
-        sampler._init_samplers(sampler.sampler_inputs, -1)
+        sampler._init_samplers(-1)
 
 
 def test_region_with_yaml(sampler_with_system_yaml, tmp_path):
@@ -50,7 +50,7 @@ def test_region_with_yaml(sampler_with_system_yaml, tmp_path):
         atoms=atoms,
         region="Box",
     )
-    sampler_with_system_yaml._init_samplers(sampler_with_system_yaml.sampler_inputs, -1)
+    sampler_with_system_yaml._init_samplers(-1)
 
     with pytest.raises(ValueError, match="Invalid layer thickness specified"):
         sampler_with_system_yaml.add_angle_sampling(
@@ -58,9 +58,7 @@ def test_region_with_yaml(sampler_with_system_yaml, tmp_path):
             atoms=atoms,
             region="Wall_invalid",
         )
-        sampler_with_system_yaml._init_samplers(
-            sampler_with_system_yaml.sampler_inputs, -1
-        )
+        sampler_with_system_yaml._init_samplers(-1)
 
 
 def test_region_with_yaml_invalid_region(sampler_with_system_yaml, tmp_path):
@@ -71,6 +69,4 @@ def test_region_with_yaml_invalid_region(sampler_with_system_yaml, tmp_path):
             atoms=atoms,
             region="InvalidRegion",
         )
-        sampler_with_system_yaml._init_samplers(
-            sampler_with_system_yaml.sampler_inputs, -1
-        )
+        sampler_with_system_yaml._init_samplers(-1)

@@ -6,13 +6,27 @@ environments of all atomtypes and reveal the atom structures.
 """
 
 import numpy as np
+from ovito.data import BondsEnumerator
 
-from porereax.meta_sampler import _NAME_OUT_PARAM, _SAMPLER_INIT_PARAMS, Sampler
+from porereax.meta_sampler import (
+    _NAME_OUT_PARAM,
+    _SAMPLER_INIT_PARAMS,
+    FrameData,
+    Sampler,
+    SamplerContext,
+)
 from porereax.regions import Region
 from porereax.utils import Substitution, _neighbor_atoms_excluding, save_object
 
 
-def _build_structure_key(node, parent, remaining, atom_types, bond_topology, bond_enum):
+def _build_structure_key(
+    node: int,
+    parent: int | None,
+    remaining: int,
+    atom_types: np.ndarray,
+    bond_topology: np.ndarray,
+    bond_enum: BondsEnumerator,
+) -> tuple:
     """
     Recursively build a hashable, sortable key describing the bonding
     environment out to `remaining` steps from `node` (excluding the edge back
@@ -54,7 +68,9 @@ def _build_structure_key(node, parent, remaining, atom_types, bond_topology, bon
     )
 
 
-def _structure_key_to_string(key, type_to_name, remaining):
+def _structure_key_to_string(
+    key: tuple, type_to_name: dict[int, str], remaining: int
+) -> str:
     """
     Convert a nested structure key (see :func:`_build_structure_key`) into
     a human-readable identifier, e.g. ``"Si(O+O)+H()"``.
@@ -102,14 +118,9 @@ class MoleculeStructureSampler(Sampler):
         name_out: str,
         dimension: str,
         region: Region,
-        process_id: int,
-        atom_lib: dict,
-        masses: dict,
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
         steps: int = 1,
-    ):
+    ) -> None:
         valid_dimensions = ["MoleculeStructure"]
         if not isinstance(dimension, str) or dimension not in valid_dimensions:
             raise ValueError(
@@ -120,45 +131,28 @@ class MoleculeStructureSampler(Sampler):
                 "MoleculeStructureSampler requires a positive integer 'steps' "
                 "parameter."
             )
-        super().__init__(
-            name_out,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, dimension, region, context)
         self._steps = steps
         self._input.update({"steps": steps})
 
         # Setup data
         self._data["num_frames"] = 0
         self._data["structure_counts"] = {}
-        for atom_type in atom_lib.values():
+        for atom_type in context.atom_lib.values():
             self._data["structure_counts"][atom_type] = {}
 
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict,
-        molecule_bond_atoms: dict,
-        bond_mask: dict,
-        frame: object,
-        bond_enum: object,
-        positions_transformed: np.ndarray,
-    ):
-        atom_types = frame.particles.particle_types.array
-        bond_topology = frame.particles.bonds.topology.array
-        positions = frame.particles.positions.array
-        position_mask = self._region(positions)
+    def sample(self, data: FrameData) -> None:
+        position_mask = self._region(data.positions)
         for atom_type in self._data["structure_counts"]:
-            atoms = np.where(atom_types == atom_type)[0]
+            atoms = np.where(data.atom_types == atom_type)[0]
             for atom in atoms:
                 key = _build_structure_key(
-                    atom, None, self._steps, atom_types, bond_topology, bond_enum
+                    atom,
+                    None,
+                    self._steps,
+                    data.atom_types,
+                    data.bond_topology,
+                    data.bond_enum,
                 )
                 if position_mask[atom]:
                     if key not in self._data["structure_counts"][atom_type]:

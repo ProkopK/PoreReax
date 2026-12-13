@@ -9,12 +9,17 @@ such as the minimum-image convention.
 import os
 import pickle
 import re
+from typing import Any
 
 import numpy as np
 import yaml
+from ovito.data import BondsEnumerator
+
+# Anything accepted as a file system path.
+type StrPath = str | os.PathLike[str]
 
 
-def save_object(obj, filename):
+def save_object(obj: Any, filename: StrPath) -> None:
     """
     Save a Python object to a file using pickle.
 
@@ -22,20 +27,20 @@ def save_object(obj, filename):
     ----------
     obj : any
         The Python object to be saved.
-    filename : str
+    filename : str or os.PathLike
         The path to the file where the object will be saved.
     """
     with open(filename, "wb") as f:
         pickle.dump(obj, f)
 
 
-def load_object(file_path):
+def load_object(file_path: StrPath) -> Any:
     """
     Load a Python object from a file using pickle.
 
     Parameters
     ----------
-    file_path : str
+    file_path : str or os.PathLike
         The path to the file from which the object will be loaded.
 
     Returns
@@ -50,13 +55,13 @@ def load_object(file_path):
         return pickle.load(f)
 
 
-def load_yaml(file_path: str) -> dict:
+def load_yaml(file_path: StrPath) -> dict:
     """
     Load a YAML file and return its contents as a dictionary.
 
     Parameters
     ----------
-    file_path : str
+    file_path : str or os.PathLike
         The path to the YAML file.
 
     Returns
@@ -118,13 +123,54 @@ def min_image_midpoint(
     return midpoint
 
 
-def get_identifiers(link_data: str) -> list:
+def transform_positions(
+    positions: np.ndarray, system_properties: dict | None
+) -> np.ndarray:
+    """
+    Transform Cartesian positions to the coordinates of the pore.
+
+    Parameters
+    ----------
+    positions : np.ndarray
+        Cartesian positions (shape: (N, 3)).
+    system_properties : dict or None
+        Pore properties, see :func:`read_pore_yml`.
+
+    Returns
+    -------
+    np.ndarray
+        For a cylindrical pore the columns r, phi, z and d, the signed distance
+        from the nearest pore mouth (shape: (N, 4)). Without a pore the
+        unchanged positions.
+    """
+    if system_properties and system_properties["type"] == "cylinder":
+        # Coordinate transformation to cylindrical coordinates (r, phi, z)
+        center = system_properties["center"]
+        shifted_positions = positions[:, :2] - center[:2]
+        r = np.linalg.norm(shifted_positions, axis=1)
+        phi = np.arctan2(shifted_positions[:, 1], shifted_positions[:, 0])
+        z = positions[:, 2]
+        # For reservoir region calculate the distance from the wall
+        pore_range = system_properties["range"]
+        left_wall = pore_range[0]
+        right_wall = pore_range[1]
+        d = (
+            np.minimum(np.abs(z - left_wall), np.abs(z - right_wall))
+            * np.sign(z - left_wall)
+            * np.sign(z - right_wall)
+        )
+        return np.column_stack((r, phi, z, d))
+    else:
+        return positions
+
+
+def get_identifiers(link_data: StrPath) -> list[str]:
     """
     Retrieve the list of identifiers from a data file.
 
     Parameters
     ----------
-    link_data : str
+    link_data : str or os.PathLike
         Path to the data file created by a sampler instance.
 
     Returns
@@ -140,13 +186,13 @@ def get_identifiers(link_data: str) -> list:
     ]
 
 
-def get_data(link_data: str, identifier: str) -> dict:
+def get_data(link_data: StrPath, identifier: str) -> dict:
     """
     Retrieve the data for a specific identifier from a data file.
 
     Parameters
     ----------
-    link_data : str
+    link_data : str or os.PathLike
         Path to the data file created by a sampler instance.
     identifier : str
         The identifier for which to retrieve the data.
@@ -162,14 +208,14 @@ def get_data(link_data: str, identifier: str) -> dict:
     return data[identifier]
 
 
-def read_pore_yml(file_path: str) -> dict:
+def read_pore_yml(file_path: StrPath) -> dict:
     """
     Read a YAML file containing pore system properties and extract relevant
     depending on the pore shape.
 
     Parameters
     ----------
-    file_path : str
+    file_path : str or os.PathLike
         Path to the YAML file containing pore system properties.
 
     Returns
@@ -206,7 +252,12 @@ def read_pore_yml(file_path: str) -> dict:
     return properties
 
 
-def _neighbor_atoms_excluding(atom_idx, exclude_atom, bond_topology, bond_enum):
+def _neighbor_atoms_excluding(
+    atom_idx: int,
+    exclude_atom: int | None,
+    bond_topology: np.ndarray,
+    bond_enum: BondsEnumerator,
+) -> np.ndarray:
     """
     Find the atoms bonded to `atom_idx`, excluding `atom_idx` itself and one
     occurrence of `exclude_atom` (the edge leading back to the parent atom in
@@ -254,14 +305,14 @@ class Substitution:
     indentation, so it splices cleanly into an indented class docstring.
     """
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: str) -> None:
         self.params = kwargs
 
-    def __call__(self, func):
+    def __call__[T](self, func: T) -> T:
         """Substitute the placeholders in ``func.__doc__`` and return ``func``."""
         if func.__doc__:
 
-            def _replace(match):
+            def _replace(match: re.Match[str]) -> str:
                 indent, key = match.group(1), match.group(2)
                 if key not in self.params:
                     return match.group(0)

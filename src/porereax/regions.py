@@ -35,19 +35,19 @@ def get_region_function(
     callable
         A function that takes coordinates and returns a boolean mask.
     """
-    if region != "Box" and system_properties is None:
+    if region == "Box":
+        return box_region
+    if system_properties is None:
         raise ValueError(
             "System properties must be provided for regions other than 'Box'."
         )
-    if region == "Box":
-        return box_region
-    elif region == "Reservoir":
+    if region == "Reservoir":
         return lambda coords: reservoir_region(coords, system_properties)
     elif region == "Pore":
         return lambda coords: pore_region(coords, system_properties)
     elif region.startswith("Wall"):
         if region == "Wall":
-            layer_thickness = 5
+            layer_thickness: float = 5
         elif region.startswith("Wall_"):
             try:
                 layer_thickness = float(region.split("_")[1])

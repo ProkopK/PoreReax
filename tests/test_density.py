@@ -55,4 +55,4 @@ def test_density(sampler_with_system_yaml, tmp_path):
         dimension="Pore2D",
         direction="pz",
     )
-    sampler_with_system_yaml._init_samplers(sampler_with_system_yaml.sampler_inputs, -1)
+    sampler_with_system_yaml._init_samplers(-1)

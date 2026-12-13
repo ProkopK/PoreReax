@@ -36,7 +36,10 @@ from porereax.meta_sampler import (
     _SAMPLER_INIT_PARAMS,
     AtomSampler,
     BondSampler,
+    FrameData,
+    SamplerContext,
     _build_mol_dictionary,
+    _hist_std,
     _validate_double_atoms,
 )
 from porereax.regions import Region
@@ -55,14 +58,14 @@ direction : str
 type Dimension = Literal["Cartesian1D", "Cartesian2D", "Time", "Pore1D", "Pore2D"]
 
 
-def _validate_dimension(dimension: Dimension, sampler_name: str):
+def _validate_dimension(dimension: Dimension, sampler_name: str) -> None:
     """Validate the dimension parameter."""
     valid_dimensions = {"Cartesian1D", "Cartesian2D", "Time", "Pore1D", "Pore2D"}
     if not isinstance(dimension, str) or dimension not in valid_dimensions:
         raise ValueError(f"{sampler_name} does not support dimension {dimension}")
 
 
-def _validate_num_bins(num_bins: int, sampler_name: str):
+def _validate_num_bins(num_bins: int, sampler_name: str) -> None:
     """Validate the num_bins parameter."""
     if not isinstance(num_bins, (int)) or num_bins <= 0:
         raise ValueError(
@@ -70,7 +73,7 @@ def _validate_num_bins(num_bins: int, sampler_name: str):
         )
 
 
-def _validate_conditions(conditions: dict, sampler_name: str):
+def _validate_conditions(conditions: dict, sampler_name: str) -> None:
     """Validate the conditions parameter."""
     if not isinstance(conditions, dict):
         raise ValueError(
@@ -78,7 +81,9 @@ def _validate_conditions(conditions: dict, sampler_name: str):
         )
 
 
-def _validate_condition_range(conditions: dict, condition_name: str, sampler_name: str):
+def _validate_condition_range(
+    conditions: dict, condition_name: str, sampler_name: str
+) -> None:
     """Validate a specific condition range (Charge, Angle, Bond Length)."""
     if condition_name in conditions:
         cond = conditions[condition_name]
@@ -98,7 +103,7 @@ def _setup_data_structure(
     box: np.ndarray,
     sampler_name: str,
     system_properties: dict | None,
-):
+) -> dict:
     """
     Setup the data structure for a given dimension.
 
@@ -130,14 +135,16 @@ def _setup_data_structure(
                 "'direction' parameter to be one of 'xy', 'xz', or 'yz'."
             )
         dir_indices = {"xy": (0, 1), "xz": (0, 2), "yz": (1, 2)}[direction]
-        hist, x_edges, y_edges = np.histogram2d(
+        x_edges: np.ndarray
+        y_edges: np.ndarray
+        hist2d, x_edges, y_edges = np.histogram2d(
             [],
             [],
             bins=num_bins,
             range=[[0.0, box[dir_indices[0]]], [0.0, box[dir_indices[1]]]],
         )
         return {
-            "hist": hist,
+            "hist": hist2d,
             "x_edges": x_edges,
             "y_edges": y_edges,
             "direction": dir_indices,
@@ -184,9 +191,9 @@ def _setup_data_structure(
                 else:  # direction == "pz"
                     x_edges = p_edges
                     y_edges = z_edges
-                hist, _, _ = np.histogram2d([], [], bins=num_bins)
+                hist2d, _, _ = np.histogram2d([], [], bins=num_bins)
                 return {
-                    "hist": hist,
+                    "hist": hist2d,
                     "x_edges": x_edges,
                     "y_edges": y_edges,
                     "direction": dir_indices,
@@ -198,11 +205,14 @@ def _setup_data_structure(
                     "'direction' parameter to be one of 'r', 'p', 'd' for "
                     "'Pore1D' or 'rp', 'rz', 'pz' for 'Pore2D'."
                 )
+    raise ValueError(
+        f"{sampler_name}: unsupported dimension '{dimension}' or system type."
+    )
 
 
 def _record_density(
     data: dict, dimension: Dimension, positions: np.ndarray, frame: int
-):
+) -> None:
     """
     Record density data for the current frame.
 
@@ -245,35 +255,6 @@ def _record_density(
             bins=[data["x_edges"], data["y_edges"]],
         )
         data["hist"] += hist
-
-
-def _hist_std(data: dict) -> np.ndarray:
-    """
-    Compute the error on the frame-normalised histogram bins.
-
-    The error is the standard error of the mean over the workers' normalised
-    histograms. Workers without recorded frames are skipped.
-
-    Parameters
-    ----------
-    data : dict
-        Dictionary containing data for a single identifier from each process.
-
-    Returns
-    -------
-    np.ndarray
-        Error per histogram bin, NaN if fewer than two workers recorded frames.
-    """
-    hists = np.array(data["hist"])
-    worker_frames = np.array(data["num_frames"])
-    valid_workers = worker_frames > 0
-    worker_frames = worker_frames[valid_workers].reshape(
-        (-1,) + (1,) * (hists.ndim - 1)
-    )
-    worker_hists = hists[valid_workers] / worker_frames
-    if len(worker_hists) > 1:
-        return np.std(worker_hists, axis=0, ddof=1) / np.sqrt(len(worker_hists))
-    return np.full(hists.shape[1:], np.nan)
 
 
 def _combine_density_data(data: dict, dimension: Dimension, num_bins: int) -> dict:
@@ -339,22 +320,19 @@ class DensitySampler(AtomSampler):
         - "Angle": tuple (min_angle, max_angle) using angle type all
     """
 
+    _dimension: Dimension
+
     def __init__(
         self,
         name_out: str,
-        atoms: list,
+        atoms: list[dict],
         dimension: Dimension,
         region: Region,
-        process_id: int,
-        atom_lib: dict,
-        masses: dict,
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
         num_bins: int,
         direction: str,
         conditions: dict | None = None,
-    ):
+    ) -> None:
         conditions = conditions if conditions is not None else {}
         # Validate parameters
         _validate_dimension(dimension, "DensitySampler")
@@ -366,18 +344,7 @@ class DensitySampler(AtomSampler):
         self._num_bins = num_bins
         self._direction = direction
         self._conditions = conditions
-        super().__init__(
-            name_out,
-            atoms,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, atoms, dimension, region, context)
         self._input.update(
             {
                 "num_bins": num_bins,
@@ -391,41 +358,29 @@ class DensitySampler(AtomSampler):
             self._data[identifier] = _setup_data_structure(
                 self._dimension,
                 self._direction,
-                num_frames,
+                context.num_frames,
                 self._num_bins,
-                box,
+                context.box,
                 "DensitySampler",
                 self._system_properties,
             )
 
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict,
-        molecule_bond_atoms: dict,
-        bond_mask: dict,
-        frame: object,
-        bond_enum: object,
-        positions_transformed: np.ndarray,
-    ):
-        positions = frame.particles.positions.array
+    def sample(self, data: FrameData) -> None:
+        positions = data.positions
         position_mask = self._region(positions)
         for identifier in self._molecules:
-            mol_mask = molecule_mask[identifier] & position_mask
+            mol_mask = data.molecule_mask[identifier] & position_mask
             # Apply conditions
             if "Charge" in self._conditions:
-                charges = (
-                    frame.particles.get("Charge").array
-                    if "Charge" in frame.particles
-                    else np.zeros(frame.particles.count)
-                )
                 min_charge, max_charge = self._conditions["Charge"]
-                charge_mask = (charges >= min_charge) & (charges <= max_charge)
+                charge_mask = (data.charges >= min_charge) & (
+                    data.charges <= max_charge
+                )
                 mol_mask = mol_mask & charge_mask
             if "Angle" in self._conditions:
                 atom_indices = np.arange(positions.shape[0])
                 angles = self._get_atom_angles(
-                    atom_indices, positions, molecule_bond_atoms[identifier]
+                    atom_indices, positions, data.molecule_bond_atoms[identifier]
                 )
                 min_angle, max_angle = self._conditions["Angle"]
                 angle_mask = (angles >= min_angle) & (angles <= max_angle)
@@ -433,19 +388,19 @@ class DensitySampler(AtomSampler):
                 mol_mask = mol_mask & angle_mask
 
             if self._dimension in ("Pore1D", "Pore2D"):
-                atom_positions = positions_transformed[mol_mask]
+                atom_positions = data.positions_transformed[mol_mask]
             else:
                 atom_positions = positions[mol_mask]
             _record_density(
                 self._data[identifier],
                 self._dimension,
                 atom_positions,
-                frame_id,
+                data.frame_id,
             )
 
     def _get_atom_angles(
         self, atom_indices: np.ndarray, positions: np.ndarray, bonded_atoms: np.ndarray
-    ):
+    ) -> np.ndarray:
         """
         Calculate angles for atoms based on their bonded neighbors.
 
@@ -511,22 +466,19 @@ class BondDensitySampler(BondSampler):
         - "Bond Length": tuple (min_length, max_length)
     """
 
+    _dimension: Dimension
+
     def __init__(
         self,
         name_out: str,
-        bonds: list,
+        bonds: list[dict],
         dimension: Dimension,
         region: Region,
-        process_id: int,
-        atom_lib: dict,
-        masses: dict,
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
         num_bins: int,
         direction: str,
         conditions: dict | None = None,
-    ):
+    ) -> None:
         conditions = conditions if conditions is not None else {}
         # Validate parameters
         _validate_dimension(dimension, "BondDensitySampler")
@@ -537,18 +489,7 @@ class BondDensitySampler(BondSampler):
         self._num_bins = num_bins
         self._direction = direction
         self._conditions = conditions
-        super().__init__(
-            name_out,
-            bonds,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, bonds, dimension, region, context)
         self._input.update(
             {
                 "num_bins": num_bins,
@@ -562,31 +503,19 @@ class BondDensitySampler(BondSampler):
             self._data[identifier] = _setup_data_structure(
                 self._dimension,
                 self._direction,
-                num_frames,
+                context.num_frames,
                 self._num_bins,
-                box,
+                context.box,
                 "BondDensitySampler",
                 self._system_properties,
             )
 
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict,
-        molecule_bond_atoms: dict,
-        bond_mask: dict,
-        frame: object,
-        bond_enum: object,
-        positions_transformed: np.ndarray,
-    ):
-        bond_topology = frame.particles.bonds.topology.array
-        positions = frame.particles.positions.array
-
+    def sample(self, data: FrameData) -> None:
         for identifier in self._bonds:
-            bond_indices = bond_mask[identifier]
+            bond_indices = data.bond_mask[identifier]
 
-            bonds = bond_topology[bond_indices]
-            bond_positions = positions[bonds]
+            bonds = data.bond_topology[bond_indices]
+            bond_positions = data.positions[bonds]
 
             # Calculate bond midpoints
             bond_midpoints = utils.min_image_midpoint(
@@ -610,7 +539,7 @@ class BondDensitySampler(BondSampler):
                 self._data[identifier],
                 self._dimension,
                 bond_midpoints,
-                frame_id,
+                data.frame_id,
             )
 
     def _combine_identifier(self, identifier: str, data: dict) -> dict:
@@ -646,22 +575,19 @@ class ReactionSampler(AtomSampler):
         - "product": Sample at the position of the product.
     """
 
+    _dimension: Dimension
+
     def __init__(
         self,
         name_out: str,
-        reactions: list,
+        reactions: list[tuple[dict | None, dict | None]],
         dimension: Dimension,
         region: Region,
-        process_id: int,
-        atom_lib: dict,
-        masses: dict,
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
         num_bins: int,
         direction: str,
         position: Literal["center", "reactant", "product"],
-    ):
+    ) -> None:
         # Validate parameters
         _validate_dimension(dimension, "ReactionSampler")
         _validate_num_bins(num_bins, "ReactionSampler")
@@ -687,18 +613,7 @@ class ReactionSampler(AtomSampler):
             if product is not None:
                 atoms.append(product)
 
-        super().__init__(
-            name_out,
-            atoms,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, atoms, dimension, region, context)
         self._input.update(
             {
                 "num_bins": num_bins,
@@ -708,14 +623,14 @@ class ReactionSampler(AtomSampler):
         )
 
         # Build reaction identifiers and setup data structures for each reaction
-        self._reactions = {}
+        self._reactions: dict[str, tuple[str, str]] = {}
         for reaction in reactions:
             reactant, product = reaction
             identifier_reactant = (
                 _build_mol_dictionary(
                     reactant["atom"],
                     reactant.get("bonds", None),
-                    atom_lib,
+                    context.atom_lib,
                     "Reaction Sampler",
                     True,
                 )[0]
@@ -726,7 +641,7 @@ class ReactionSampler(AtomSampler):
                 _build_mol_dictionary(
                     product["atom"],
                     product.get("bonds", None),
-                    atom_lib,
+                    context.atom_lib,
                     "Reaction Sampler",
                     True,
                 )[0]
@@ -738,38 +653,29 @@ class ReactionSampler(AtomSampler):
             self._data[reaction_key] = _setup_data_structure(
                 self._dimension,
                 self._direction,
-                num_frames - 1,
+                context.num_frames - 1,
                 self._num_bins,
-                box,
+                context.box,
                 "ReactionSampler",
                 self._system_properties,
             )
         self._input["reactions"] = self._reactions
-        self._pre_positions = None
-        self._cur_positions = None
-        self._pre_molecule_mask = None
-        self._cur_molecule_mask = None
-        self._pre_bonds = None
-        self._cur_bonds = None
+        self._pre_positions: np.ndarray | None = None
+        self._cur_positions: np.ndarray | None = None
+        self._pre_molecule_mask: dict[str, np.ndarray] | None = None
+        self._cur_molecule_mask: dict[str, np.ndarray] | None = None
+        self._pre_bonds: coo_matrix | None = None
+        self._cur_bonds: coo_matrix | None = None
 
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict,
-        molecule_bond_atoms: dict,
-        bond_mask: dict,
-        frame: object,
-        bond_enum: object,
-        positions_transformed: np.ndarray,
-    ):
-        cur_topology = frame.particles.bonds.topology.array
+    def sample(self, data: FrameData) -> None:
+        cur_topology = data.bond_topology
 
         self._pre_positions = self._cur_positions
         self._pre_molecule_mask = self._cur_molecule_mask
         self._pre_bonds = self._cur_bonds
-        self._cur_positions = frame.particles.positions.array
+        self._cur_positions = data.positions
         self._cur_molecule_mask = {
-            key: np.copy(value) for key, value in molecule_mask.items()
+            key: np.copy(value) for key, value in data.molecule_mask.items()
         }
         self._cur_bonds = coo_matrix(
             (np.ones(cur_topology.shape[0]), (cur_topology[:, 0], cur_topology[:, 1])),
@@ -778,6 +684,7 @@ class ReactionSampler(AtomSampler):
         )
         if self._pre_positions is None:
             return
+        assert self._pre_molecule_mask is not None and self._pre_bonds is not None
 
         if self._position == "center":
             positions = utils.min_image_midpoint(
@@ -812,14 +719,14 @@ class ReactionSampler(AtomSampler):
             reaction_key_indices = reaction_indices[reaction_mask[reaction_indices]]
 
             if self._dimension in ("Pore1D", "Pore2D"):
-                reaction_positions = positions_transformed[reaction_key_indices]
+                reaction_positions = data.positions_transformed[reaction_key_indices]
             else:
                 reaction_positions = positions[reaction_key_indices]
             _record_density(
                 self._data[reaction_key],
                 self._dimension,
                 reaction_positions,
-                frame_id - 1,
+                data.frame_id - 1,
             )
 
     def _combine_identifier(self, identifier: str, data: dict) -> dict:

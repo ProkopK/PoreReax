@@ -9,8 +9,12 @@ simulations.
 import abc
 import itertools
 import os
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
+from ovito.data import BondsEnumerator, DataCollection
 
 import porereax.regions as regions
 import porereax.utils as utils
@@ -24,18 +28,8 @@ region : str or Callable
     Region specification for sampling.
     Can be a string defining a geometric region or a function that takes
     coordinates and returns a boolean mask.
-process_id : int
-    Process ID for parallel processing.
-atom_lib : dict
-    Dictionary mapping atom type strings to their type IDs.
-masses : dict
-    Dictionary mapping atom type strings to their masses.
-num_frames : int
-    Total number of frames to sample.
-box : np.ndarray
-    Simulation box dimensions.
-system_properties : dict or None
-    System properties for sampling, if applicable.
+context : SamplerContext
+    Settings shared by all samplers of a run.
 """
 
 _NAME_OUT_PARAM = """
@@ -83,7 +77,9 @@ bonds : list
 )
 
 
-def _permutate_bonds(bonds, atom_lib, class_name):
+def _permutate_bonds(
+    bonds: list[str], atom_lib: dict[str, int], class_name: str
+) -> list[list[int]]:
     """
     Generate all permutations of bonded atom types, considering 'X' as wildcard.
 
@@ -101,18 +97,17 @@ def _permutate_bonds(bonds, atom_lib, class_name):
     bond_permutations : list
         List of lists containing all permutations of bonded atom type IDs.
     """
-    bond_types = []
+    options: list[Iterable[int]] = []
     for bonded_atom in bonds:
         if bonded_atom in atom_lib:
-            bond_types.append(atom_lib[bonded_atom])
+            options.append([atom_lib[bonded_atom]])
         elif bonded_atom == "X":
-            bond_types.append("X")
+            options.append(atom_lib.values())
         else:
             raise ValueError(
                 f"Error in {class_name}: Bonded atom {bonded_atom} not found "
                 "in atom library."
             )
-    options = [atom_lib.values() if x == "X" else [x] for x in bond_types]
     expanded = itertools.product(*options)
     bond_permutations = []
     seen_permutations = set()
@@ -124,7 +119,7 @@ def _permutate_bonds(bonds, atom_lib, class_name):
     return bond_permutations
 
 
-def _normalize_bond_entry(entry, class_name):
+def _normalize_bond_entry(entry: str | dict, class_name: str) -> dict:
     """
     Normalise one entry of a "bonds"/"bonds_A"/"bonds_B" list to a
     ``{"atom": str, "bonds": list or None}`` dictionary, validating its shape.
@@ -167,7 +162,7 @@ def _normalize_bond_entry(entry, class_name):
     )
 
 
-def _validate_bonds_list(bonds, class_name):
+def _validate_bonds_list(bonds: list | None, class_name: str) -> None:
     """
     Recursively validate a "bonds"/"bonds_A"/"bonds_B" list.
 
@@ -194,7 +189,13 @@ def _validate_bonds_list(bonds, class_name):
         _validate_bonds_list(normalized["bonds"], class_name)
 
 
-def _build_mol_dictionary(atom: str, bonds, atom_lib, class_name, initial):
+def _build_mol_dictionary(
+    atom: str,
+    bonds: list | None,
+    atom_lib: dict[str, int],
+    class_name: str,
+    initial: bool,
+) -> tuple[str, dict]:
     """
     Build molecule dictionary for sampling.
 
@@ -231,7 +232,7 @@ def _build_mol_dictionary(atom: str, bonds, atom_lib, class_name, initial):
           is that neighbour's own recursively built molecule dictionary.
     """
     if atom in atom_lib:
-        atom_id = atom_lib[atom]
+        atom_id: int | str = atom_lib[atom]
     elif atom == "X":
         if initial:
             raise ValueError(
@@ -278,7 +279,9 @@ def _build_mol_dictionary(atom: str, bonds, atom_lib, class_name, initial):
     return identifier, mol
 
 
-def _sorted_bond_identifiers(bonds, atom_lib, class_name):
+def _sorted_bond_identifiers(
+    bonds: list, atom_lib: dict[str, int], class_name: str
+) -> list[str]:
     """
     Compute the sorted list of molecule identifiers for a "bonds_A"/"bonds_B"
     list, without appending the bond partner atom.
@@ -312,7 +315,12 @@ def _sorted_bond_identifiers(bonds, atom_lib, class_name):
     return sorted(identifiers)
 
 
-def _validate_double_atoms(doubles, class_name, attribute_name, allow_none=False):
+def _validate_double_atoms(
+    doubles: list,
+    class_name: str,
+    attribute_name: str,
+    allow_none: bool = False,
+) -> None:
     """
     Validate the format of double atom pairs for sampling.
 
@@ -370,6 +378,189 @@ def _validate_double_atoms(doubles, class_name, attribute_name, allow_none=False
             )
 
 
+def _hist_std(data: dict) -> np.ndarray:
+    """
+    Compute the error on the frame-normalised histogram bins.
+
+    The error is the standard error of the mean over the workers' normalised
+    histograms. Workers without recorded frames are skipped.
+
+    Parameters
+    ----------
+    data : dict
+        Dictionary containing data for a single identifier from each process.
+
+    Returns
+    -------
+    np.ndarray
+        Error per histogram bin, NaN if fewer than two workers recorded frames.
+    """
+    hists = np.array(data["hist"])
+    worker_frames = np.array(data["num_frames"])
+    valid_workers = worker_frames > 0
+    worker_frames = worker_frames[valid_workers].reshape(
+        (-1,) + (1,) * (hists.ndim - 1)
+    )
+    worker_hists = hists[valid_workers] / worker_frames
+    if len(worker_hists) > 1:
+        return np.std(worker_hists, axis=0, ddof=1) / np.sqrt(len(worker_hists))
+    return np.full(hists.shape[1:], np.nan)
+
+
+def _combine_histogram(data: dict, count_key: str, sum_key: str) -> dict:
+    """
+    Combine one identifier's histogram data collected from multiple processes.
+
+    Parameters
+    ----------
+    data : dict
+        Dictionary containing data for a single identifier from each process:
+        "hist", "bin_edges", "num_frames", "std" (sum of the squared values),
+        `count_key` and `sum_key`.
+    count_key : str
+        Key of the number of sampled values, also used in the result.
+    sum_key : str
+        Key of the sum of the sampled values.
+
+    Returns
+    -------
+    dict
+        Combined data for this identifier. The mean is NaN without values.
+    """
+    num_frames = np.sum(data["num_frames"])
+    count = np.sum(data[count_key])
+    bin_edges = data["bin_edges"][0]
+
+    # Compute mean and standard error of the mean (SEM)
+    mean = np.sum(data[sum_key]) / count if count > 0 else np.nan
+    worker_counts = np.array(data[count_key])
+    worker_sums = np.array(data[sum_key])
+    valid_workers = worker_counts > 0
+    worker_means = worker_sums[valid_workers] / worker_counts[valid_workers]
+    mean_std = (
+        np.std(worker_means, ddof=1) / np.sqrt(len(worker_means))
+        if len(worker_means) > 1
+        else np.nan
+    )
+
+    # Mean counts per sampled frame
+    hist = (
+        np.sum(data["hist"], axis=0) / num_frames
+        if num_frames > 0
+        else np.zeros(len(bin_edges) - 1)
+    )
+
+    # Compute standard deviation of distribution
+    std = np.sqrt(np.sum(data["std"]) / count - mean**2 if count > 0 else np.nan)
+
+    return {
+        "num_frames": num_frames,
+        count_key: count,
+        "mean": mean,
+        "hist": hist,
+        "std": std,
+        "mean_std": mean_std,
+        "hist_std": _hist_std(data),
+        "bin_edges": bin_edges,
+    }
+
+
+@dataclass(frozen=True)
+class SamplerContext:
+    """
+    Settings shared by all samplers of a run.
+
+    Parameters
+    ----------
+    process_id : int
+        Process ID for parallel processing, -1 for the main process.
+    atom_lib : dict
+        Dictionary mapping atom type strings to their type IDs.
+    masses : dict
+        Dictionary mapping atom type strings to their masses.
+    num_frames : int
+        Number of frames sampled by this process.
+    box : np.ndarray
+        Simulation box dimensions.
+    system_properties : dict or None
+        Pore properties, see :func:`porereax.utils.read_pore_yml`.
+    """
+
+    process_id: int
+    atom_lib: dict[str, int]
+    masses: dict[str, float]
+    num_frames: int
+    box: np.ndarray
+    system_properties: dict | None
+
+
+@dataclass(frozen=True)
+class FrameData:
+    """
+    Everything the samplers can read about one frame.
+
+    Derived quantities are computed on first use and shared by all samplers.
+
+    Parameters
+    ----------
+    frame_id : int
+        Frame index in perspective of the subprocess (starts from 0 for each
+        subprocess).
+    frame : ovito.data.DataCollection
+        Current frame from OVITO containing atomic data.
+    bond_enum : ovito.data.BondsEnumerator
+        Enumerator used to look up the bonds of a given atom.
+    molecule_mask : dict
+        Dictionary mapping molecule identifiers to boolean masks indicating
+        which atoms belong to that molecule. Reused for the next frame, so
+        copy it to keep it.
+    molecule_bond_atoms : dict
+        Dictionary mapping molecule identifiers to their bonded atom indices.
+        Reused for the next frame, so copy it to keep it.
+    bond_mask : dict
+        Dictionary mapping bond identifiers to boolean masks indicating which
+        bonds belong to that identifier.
+    system_properties : dict or None
+        Pore properties, see :func:`porereax.utils.read_pore_yml`.
+    """
+
+    frame_id: int
+    frame: DataCollection
+    bond_enum: BondsEnumerator
+    molecule_mask: dict[str, np.ndarray]
+    molecule_bond_atoms: dict[str, np.ndarray]
+    bond_mask: dict[str, np.ndarray]
+    system_properties: dict | None
+
+    @cached_property
+    def atom_types(self) -> np.ndarray:
+        """Type ID of each atom, shape (N,)."""
+        return np.asarray(self.frame.particles.particle_types)
+
+    @cached_property
+    def positions(self) -> np.ndarray:
+        """Cartesian atom positions, shape (N, 3)."""
+        return np.asarray(self.frame.particles.positions)
+
+    @cached_property
+    def positions_transformed(self) -> np.ndarray:
+        """Atom positions as returned by :func:`porereax.utils.transform_positions`."""
+        return utils.transform_positions(self.positions, self.system_properties)
+
+    @cached_property
+    def charges(self) -> np.ndarray:
+        """Atom charges, shape (N,). Zero if the trajectory has no charges."""
+        particles = self.frame.particles
+        if "Charge" in particles:
+            return np.asarray(particles["Charge"])
+        return np.zeros(particles.count)
+
+    @cached_property
+    def bond_topology(self) -> np.ndarray:
+        """Atom index pair of each bond, shape (num_bonds, 2)."""
+        return np.asarray(self.frame.particles.bonds.topology)
+
+
 @Substitution(params=_SAMPLER_INIT_PARAMS, name_out=_NAME_OUT_PARAM)
 class Sampler(abc.ABC):
     """
@@ -386,48 +577,16 @@ class Sampler(abc.ABC):
         name_out: str,
         dimension: str,
         region: Region,
-        process_id: int,
-        atom_lib: dict,
-        masses: dict,
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
-    ):
+        context: SamplerContext,
+    ) -> None:
         if not isinstance(name_out, str) or name_out == "":
             raise ValueError(
                 f"{self.__class__.__name__} requires a valid 'name_out' "
                 "string parameter."
             )
-        if not isinstance(process_id, int):
-            raise ValueError(
-                f"{self.__class__.__name__} requires an integer 'process_id' parameter."
-            )
-        if not isinstance(atom_lib, dict):
-            raise ValueError(
-                f"{self.__class__.__name__} requires a dictionary 'atom_lib' parameter."
-            )
-        if not isinstance(masses, dict):
-            raise ValueError(
-                f"{self.__class__.__name__} requires a dictionary 'masses' parameter."
-            )
-        if not isinstance(num_frames, int) or num_frames <= 0:
-            raise ValueError(
-                f"{self.__class__.__name__} requires a positive integer "
-                "'num_frames' parameter."
-            )
-        if not isinstance(box, np.ndarray) or box.shape != (3,):
-            raise ValueError(
-                f"{self.__class__.__name__} requires a numpy array 'box' "
-                "parameter with shape (3,)."
-            )
-        if system_properties is not None and not isinstance(system_properties, dict):
-            raise ValueError(
-                f"{self.__class__.__name__} requires a dictionary "
-                "'system_properties' parameter or None."
-            )
         if isinstance(region, str):
             region_function = regions.get_region_function(
-                region, box, system_properties
+                region, context.box, context.system_properties
             )
             region_name = region
         elif callable(region):
@@ -442,29 +601,29 @@ class Sampler(abc.ABC):
         self._validate_region_function(region_function)
         self._region = region_function
         self._name_out = name_out
-        self._file_out = name_out + f"_proc_{process_id}.pkl"
+        self._file_out = name_out + f"_proc_{context.process_id}.pkl"
         self._dimension = dimension
-        self._process_id = process_id
-        self._atom_lib = atom_lib
-        self._masses = masses
-        self._num_frames = num_frames
-        self._box = box
-        self._system_properties = system_properties
-        self._molecules = {}
-        self._data = {}
-        self._input = {}
+        self._process_id = context.process_id
+        self._atom_lib = context.atom_lib
+        self._masses = context.masses
+        self._num_frames = context.num_frames
+        self._box = context.box
+        self._system_properties = context.system_properties
+        self._molecules: dict[str, dict] = {}
+        self._data: dict = {}
+        self._input: dict = {}
         self._input.update(
             {
                 "name_out": name_out,
                 "dimension": dimension,
                 "region": region_name,
-                "box": box,
-                "system_properties": system_properties,
+                "box": context.box,
+                "system_properties": context.system_properties,
                 "sampler_type": self.__class__.__name__,
             }
         )
 
-    def save_object(self):
+    def save_object(self) -> None:
         """
         Save the sampler data to a file.
         """
@@ -472,39 +631,14 @@ class Sampler(abc.ABC):
         utils.save_object(self._data, self._file_out)
 
     @abc.abstractmethod
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict,
-        molecule_bond_atoms: dict,
-        bond_mask: dict,
-        frame: object,
-        bond_enum: object,
-        positions_transformed: np.ndarray,
-    ):
+    def sample(self, data: FrameData) -> None:
         """
         Sample data for the current frame.
 
         Parameters
         ----------
-        frame_id : int
-            Frame index in perspective of the subprocess (starts from 0 for
-            each subprocess).
-        molecule_mask : dict
-            Dictionary mapping molecule identifiers to boolean masks
-            indicating which atoms belong to that molecule in the frame.
-        molecule_bond_atoms : dict
-            Dictionary mapping molecule identifiers to their bonded atom
-            indices in the frame.
-        bond_mask : dict
-            Dictionary mapping bond identifiers to boolean masks indicating
-            which bonds belong to that identifier in the frame.
-        frame : OVITO frame object
-            Current frame object from OVITO containing atomic data.
-        bond_enum : ovito.data.BondsEnumerator
-            OVITO BondsEnumerator object for enumerating bonds in the frame.
-        positions_transformed : np.ndarray
-            Transformed positions of atoms in the current frame.
+        data : FrameData
+            Atoms, bonds and identified molecules of the current frame.
         """
 
     def join_samplers(self, num_cores: int) -> None:
@@ -526,7 +660,7 @@ class Sampler(abc.ABC):
             combined_data[identifier] = self._combine_identifier(identifier, data)
         utils.save_object(combined_data, self._name_out + ".obj")
 
-    def _iter_process_data(self, num_cores: int):
+    def _iter_process_data(self, num_cores: int) -> Iterator[dict]:
         """
         Load and yield each process's raw sampler data, removing its file afterwards.
 
@@ -597,7 +731,7 @@ class Sampler(abc.ABC):
             Dictionary containing the combined data for the given identifier.
         """
 
-    def get_mols(self):
+    def get_mols(self) -> dict[str, dict]:
         """
         Retrieve the defined molecules for sampling.
 
@@ -608,7 +742,9 @@ class Sampler(abc.ABC):
         """
         return self._molecules
 
-    def _validate_region_function(self, region_function):
+    def _validate_region_function(
+        self, region_function: Callable[[np.ndarray], np.ndarray]
+    ) -> None:
         """
         Validate the region function to ensure it returns a boolean mask for
         given coordinates.
@@ -655,27 +791,12 @@ class AtomSampler(Sampler):
     def __init__(
         self,
         name_out: str,
-        atoms: list,
+        atoms: list[dict],
         dimension: str,
         region: Region,
-        process_id: int,
-        atom_lib: dict,
-        masses: dict,
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
-    ):
-        super().__init__(
-            name_out,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        context: SamplerContext,
+    ) -> None:
+        super().__init__(name_out, dimension, region, context)
         if not isinstance(atoms, list) or len(atoms) == 0:
             raise ValueError(
                 f"{self.__class__.__name__} requires a non-empty list of atoms."
@@ -690,7 +811,7 @@ class AtomSampler(Sampler):
             atom = atom_info["atom"]
             bonds = atom_info.get("bonds", None)
             identifier, mol = _build_mol_dictionary(
-                atom, bonds, atom_lib, self.__class__.__name__, True
+                atom, bonds, context.atom_lib, self.__class__.__name__, True
             )
             self._molecules[identifier] = mol
 
@@ -708,32 +829,17 @@ class BondSampler(Sampler):
     def __init__(
         self,
         name_out: str,
-        bonds: list,
+        bonds: list[dict],
         dimension: str,
         region: Region,
-        process_id: int,
-        atom_lib: dict,
-        masses: dict,
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
-    ):
-        super().__init__(
-            name_out,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        context: SamplerContext,
+    ) -> None:
+        super().__init__(name_out, dimension, region, context)
         if not isinstance(bonds, list) or len(bonds) == 0:
             raise ValueError(
                 f"{self.__class__.__name__} requires a non-empty list of bonds."
             )
-        self._bonds = {}
+        self._bonds: dict[str, dict] = {}
         for bond_info in bonds:
             if "bond" not in bond_info or not isinstance(bond_info["bond"], str):
                 raise ValueError(
@@ -757,7 +863,9 @@ class BondSampler(Sampler):
             bond_info_A = (
                 "("
                 + "_".join(
-                    _sorted_bond_identifiers(bonds_A, atom_lib, self.__class__.__name__)
+                    _sorted_bond_identifiers(
+                        bonds_A, context.atom_lib, self.__class__.__name__
+                    )
                 )
                 + ")"
                 if bonds_A is not None
@@ -766,7 +874,9 @@ class BondSampler(Sampler):
             bond_info_B = (
                 "("
                 + "_".join(
-                    _sorted_bond_identifiers(bonds_B, atom_lib, self.__class__.__name__)
+                    _sorted_bond_identifiers(
+                        bonds_B, context.atom_lib, self.__class__.__name__
+                    )
                 )
                 + ")"
                 if bonds_B is not None
@@ -780,21 +890,21 @@ class BondSampler(Sampler):
                 bonds_B.append(atom_A)
 
             mol_identifier_A, mol_A = _build_mol_dictionary(
-                atom_A, bonds_A, atom_lib, self.__class__.__name__, True
+                atom_A, bonds_A, context.atom_lib, self.__class__.__name__, True
             )
             mol_identifier_B, mol_B = _build_mol_dictionary(
-                atom_B, bonds_B, atom_lib, self.__class__.__name__, True
+                atom_B, bonds_B, context.atom_lib, self.__class__.__name__, True
             )
             self._molecules[mol_identifier_A] = mol_A
             self._molecules[mol_identifier_B] = mol_B
 
             self._bonds[identifier] = {
-                "bond": [atom_lib[atom_A], atom_lib[atom_B]],
+                "bond": [context.atom_lib[atom_A], context.atom_lib[atom_B]],
                 "mol_A": mol_identifier_A,
                 "mol_B": mol_identifier_B,
             }
 
-    def get_bonds(self) -> dict:
+    def get_bonds(self) -> dict[str, dict]:
         """
         Retrieve the defined bonds for sampling.
 

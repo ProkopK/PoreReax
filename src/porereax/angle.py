@@ -9,7 +9,13 @@ sampling all angles formed by the central atom B.
 import numpy as np
 
 import porereax.utils as utils
-from porereax.meta_sampler import _ATOM_SAMPLER_INIT_PARAMS, AtomSampler
+from porereax.meta_sampler import (
+    _ATOM_SAMPLER_INIT_PARAMS,
+    AtomSampler,
+    FrameData,
+    SamplerContext,
+    _combine_histogram,
+)
 from porereax.regions import Region
 from porereax.utils import Substitution
 
@@ -32,18 +38,13 @@ class AngleSampler(AtomSampler):
     def __init__(
         self,
         name_out: str,
-        atoms: list,
+        atoms: list[dict],
         dimension: str,
         region: Region,
-        process_id: int,
-        atom_lib: dict,
-        masses: dict,
-        num_frames: int,
-        box: np.ndarray,
-        system_properties: dict | None,
+        context: SamplerContext,
         num_bins: int,
         angle: str,
-    ):
+    ) -> None:
         valid_dimensions = ["Histogram"]
         if not isinstance(dimension, str) or dimension not in valid_dimensions:
             raise ValueError(f"AngleSampler does not support dimension {dimension}")
@@ -61,29 +62,18 @@ class AngleSampler(AtomSampler):
                 )
             angle_atoms = angle.split("-")
             for atom in angle_atoms:
-                if atom not in atom_lib:
+                if atom not in context.atom_lib:
                     raise ValueError(
                         "AngleSampler 'angle' parameter contains unknown atom "
                         f"identifier '{atom}'."
                     )
-            angle_list = [atom_lib[atom] for atom in angle_atoms]
+            angle_list = [context.atom_lib[atom] for atom in angle_atoms]
         else:
             angle_list = []
         self._angle = angle_list
         self._num_bins = num_bins
         self._range = (0, 180)
-        super().__init__(
-            name_out,
-            atoms,
-            dimension,
-            region,
-            process_id,
-            atom_lib,
-            masses,
-            num_frames,
-            box,
-            system_properties,
-        )
+        super().__init__(name_out, atoms, dimension, region, context)
         self._input.update(
             {"num_bins": num_bins, "range": self._range, "angle": angle_list}
         )
@@ -111,28 +101,18 @@ class AngleSampler(AtomSampler):
                 "bin_edges": bin_edges,
             }
 
-    def sample(
-        self,
-        frame_id: int,
-        molecule_mask: dict,
-        molecule_bond_atoms: dict,
-        bond_mask: dict,
-        frame: object,
-        bond_enum: object,
-        positions_transformed: np.ndarray,
-    ):
-        atom_types = frame.particles.particle_types.array
-        positions = frame.particles.positions.array
+    def sample(self, data: FrameData) -> None:
+        positions = data.positions
         position_mask = self._region(positions)
         # Iterate over each molecule
         for identifier in self._molecules:
-            mol_mask = position_mask & molecule_mask[identifier]
+            mol_mask = position_mask & data.molecule_mask[identifier]
             atom_indices = np.where(mol_mask)[0]
-            bonded_atoms = molecule_bond_atoms[identifier][atom_indices]
+            bonded_atoms = data.molecule_bond_atoms[identifier][atom_indices]
             if self._angle:
                 atom_a_type = self._angle[0]
                 atom_c_type = self._angle[2]
-                bonded_types = atom_types[bonded_atoms]
+                bonded_types = data.atom_types[bonded_atoms]
             angles = []
             # Iterate over each pair of atoms in that molecule
             for i in range(bonded_atoms.shape[1]):
@@ -171,50 +151,4 @@ class AngleSampler(AtomSampler):
                 self._data[identifier]["std"] += np.sum(np.array(angles) ** 2)
 
     def _combine_identifier(self, identifier: str, data: dict) -> dict:
-        num_frames = np.sum(data["num_frames"])
-        num_angles = np.sum(data["num_angles"])
-        bin_edges = data["bin_edges"][0]
-
-        # Compute mean and standard error of the mean (SEM)
-        mean = np.sum(data["mean_angle"]) / num_angles if num_angles > 0 else np.nan
-        worker_counts = np.array(data["num_angles"])
-        worker_sums = np.array(data["mean_angle"])
-        valid_workers = worker_counts > 0
-        worker_means = worker_sums[valid_workers] / worker_counts[valid_workers]
-        mean_std = (
-            np.std(worker_means, ddof=1) / np.sqrt(len(worker_means))
-            if len(worker_means) > 1
-            else np.nan
-        )
-
-        # Normalise histogram and compute error on histogram bins
-        hist = (
-            np.sum(data["hist"], axis=0) / num_frames
-            if num_frames > 0
-            else np.zeros(self._num_bins)
-        )  # mean counts per sampled frame
-        worker_frames = np.array(data["num_frames"])[valid_workers]
-        worker_hists = (
-            np.array(data["hist"])[valid_workers] / worker_frames[:, np.newaxis]
-        )
-        hist_std = (
-            np.std(worker_hists, axis=0, ddof=1) / np.sqrt(len(worker_hists))
-            if len(worker_hists) > 1
-            else np.full(self._num_bins, np.nan)
-        )
-
-        # Compute standard deviation of distribution
-        std = np.sqrt(
-            np.sum(data["std"]) / num_angles - mean**2 if num_angles > 0 else np.nan
-        )
-
-        return {
-            "num_frames": num_frames,
-            "num_angles": num_angles,
-            "mean": mean,
-            "hist": hist,
-            "std": std,
-            "mean_std": mean_std,
-            "hist_std": hist_std,
-            "bin_edges": bin_edges,
-        }
+        return _combine_histogram(data, "num_angles", "mean_angle")
