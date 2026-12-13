@@ -16,6 +16,7 @@ charge_H2O = get_data("charge.obj", "O(H+H)")
 - `get_identifiers` lists only the data identifiers present in the file, without any data or `input_params`.
 - `get_data` looks up a single identifier and returns all its data.
 
+(merging-consecutive-runs)=
 ## Merging consecutive runs
 
 If a simulation is split into several LAMMPS runs (`run_0`, `run_1`, ...) and each run is analysed with the same sampler setup, `merge_data` combines their `.obj` files into one, as if all runs had been sampled as a single trajectory:
