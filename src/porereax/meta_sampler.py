@@ -450,8 +450,12 @@ def _combine_histogram(data: dict, count_key: str, sum_key: str) -> dict:
         else np.zeros(len(bin_edges) - 1)
     )
 
-    # Compute standard deviation of distribution
-    std = np.sqrt(np.sum(data["std"]) / count - mean**2 if count > 0 else np.nan)
+    # Compute standard deviation of distribution, clamp due to numerical errors
+    std = (
+        np.sqrt(max(np.sum(data["std"]) / count - mean**2, 0.0))
+        if count > 0
+        else np.nan
+    )
 
     return {
         "num_frames": num_frames,
