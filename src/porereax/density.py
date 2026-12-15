@@ -521,6 +521,7 @@ class BondDensitySampler(BondSampler):
             bond_midpoints = utils.min_image_midpoint(
                 bond_positions[:, 0, :], bond_positions[:, 1, :], self._box
             )
+            bond_mask = self._region(bond_midpoints)
 
             # Apply Bond Length condition if specified
             if "Bond Length" in self._conditions:
@@ -529,10 +530,8 @@ class BondDensitySampler(BondSampler):
                     bond_positions[:, 0, :] - bond_positions[:, 1, :], self._box
                 )
                 bond_lengths = np.linalg.norm(bond_vectors, axis=1)
-                length_mask = (bond_lengths >= min_length) & (
-                    bond_lengths <= max_length
-                )
-                bond_midpoints = bond_midpoints[length_mask]
+                bond_mask &= (bond_lengths >= min_length) & (bond_lengths <= max_length)
+            bond_midpoints = bond_midpoints[bond_mask]
 
             # Record density
             _record_density(
