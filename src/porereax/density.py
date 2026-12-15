@@ -722,10 +722,11 @@ class ReactionSampler(AtomSampler):
             reaction_mask = reactant_mask & product_mask & position_mask
             reaction_key_indices = reaction_indices[reaction_mask[reaction_indices]]
 
+            reaction_positions = positions[reaction_key_indices]
             if self._dimension in ("Pore1D", "Pore2D"):
-                reaction_positions = data.positions_transformed[reaction_key_indices]
-            else:
-                reaction_positions = positions[reaction_key_indices]
+                reaction_positions = utils.transform_positions(
+                    reaction_positions, self._system_properties
+                )
             _record_density(
                 self._data[reaction_key],
                 self._dimension,
