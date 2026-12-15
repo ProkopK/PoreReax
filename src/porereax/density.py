@@ -533,6 +533,11 @@ class BondDensitySampler(BondSampler):
                 bond_mask &= (bond_lengths >= min_length) & (bond_lengths <= max_length)
             bond_midpoints = bond_midpoints[bond_mask]
 
+            if self._dimension in ("Pore1D", "Pore2D"):
+                bond_midpoints = utils.transform_positions(
+                    bond_midpoints, self._system_properties
+                )
+
             # Record density
             _record_density(
                 self._data[identifier],
