@@ -184,7 +184,8 @@ def _load_pipeline(trajectory_file: StrPath, bond_file: StrPath | None) -> Pipel
     """
     if not os.path.isfile(trajectory_file):
         raise FileNotFoundError(f"Trajectory file '{trajectory_file}' not found.")
-    pipeline = import_file(trajectory_file)
+    # Sort by particle ID so that index i is the same atom in every frame
+    pipeline = import_file(trajectory_file, sort_particles=True)
     if bond_file:
         if not os.path.isfile(bond_file):
             raise FileNotFoundError(f"Bond file '{bond_file}' not found.")
