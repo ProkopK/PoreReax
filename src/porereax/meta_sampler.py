@@ -484,6 +484,10 @@ class SamplerContext:
         Dictionary mapping atom type strings to their masses.
     num_frames : int
         Number of frames sampled by this process.
+    num_previous_frames : int
+        Number of selected frames before this process's own frames, 0 for the
+        first or only process. This can be used to look back at previous
+        frames for sampling, e.g. to compare each frame with the previous one.
     box : np.ndarray
         Simulation box dimensions.
     system_properties : dict or None
@@ -494,6 +498,7 @@ class SamplerContext:
     atom_lib: dict[str, int]
     masses: dict[str, float]
     num_frames: int
+    num_previous_frames: int
     box: np.ndarray
     system_properties: dict | None
 
@@ -509,7 +514,8 @@ class FrameData:
     ----------
     frame_id : int
         Frame index in perspective of the subprocess (starts from 0 for each
-        subprocess).
+        subprocess). Negative for the frames before them, which are passed to
+        :meth:`Sampler.warm_up`.
     frame : ovito.data.DataCollection
         Current frame from OVITO containing atomic data.
     bond_enum : ovito.data.BondsEnumerator
@@ -575,6 +581,8 @@ class Sampler(abc.ABC):
     %(name_out)s
     %(params)s
     """
+
+    lookback: int = 0
 
     def __init__(
         self,
@@ -644,6 +652,22 @@ class Sampler(abc.ABC):
         data : FrameData
             Atoms, bonds and identified molecules of the current frame.
         """
+
+    def warm_up(self, data: FrameData) -> None:
+        """
+        Read a frame before this process's own frames without recording it.
+
+        Called for the last min(lookback, num_previous_frames) of the selected
+        frames before the first call of :meth:`sample`. Does nothing by
+        default.
+
+        Parameters
+        ----------
+        data : FrameData
+            Atoms, bonds and identified molecules of the earlier frame, with
+            a negative ``frame_id``.
+        """
+        return
 
     def join_samplers(self, num_cores: int) -> None:
         """
