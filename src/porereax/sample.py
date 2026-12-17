@@ -144,6 +144,69 @@ def _matches_single_spec(
     return True
 
 
+def _sorted_neighbor_types(
+    bond_permutations: list[list[int]] | None,
+) -> np.ndarray | None:
+    """
+    Reduce the neighbour-type permutations of a molecule to its distinct
+    sorted neighbour-type combinations.
+
+    Parameters
+    ----------
+    bond_permutations : list or None
+        Permutations of bonded atom type IDs, see `_permutate_bonds`, or None
+        for a molecule without a bonding constraint.
+
+    Returns
+    -------
+    neighbor_types : np.ndarray or None
+        (num_combinations, num_bonds) array of type IDs, sorted along each
+        row, or None if `bond_permutations` is None. An atom matches the
+        molecule if the sorted types of its neighbours equal one row.
+    """
+    if bond_permutations is None:
+        return None
+    permutations = np.array(bond_permutations, dtype=int).reshape(
+        len(bond_permutations), -1
+    )
+    return np.unique(np.sort(permutations, axis=1), axis=0)
+
+
+def _neighbor_table(
+    bond_topology: np.ndarray, num_particles: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Build a compressed table of the bonded neighbours of every atom.
+
+    The neighbours of atom ``i`` are ``neighbors[offsets[i]:offsets[i + 1]]``,
+    in the order of their bonds in `bond_topology`, the same order as
+    `_neighbor_atoms_excluding` returns them. A bond of an atom to itself
+    is left out, as in `_neighbor_atoms_excluding`.
+
+    Parameters
+    ----------
+    bond_topology : np.ndarray
+        (num_bonds, 2) array of atom index pairs for the current frame.
+    num_particles : int
+        Number of atoms in the current frame.
+
+    Returns
+    -------
+    neighbors : np.ndarray
+        Bonded neighbour indices of all atoms, grouped by atom.
+    offsets : np.ndarray
+        (num_particles + 1, ) start of each atom's neighbours in `neighbors`.
+    """
+    pairs = bond_topology[bond_topology[:, 0] != bond_topology[:, 1]]
+    atoms = pairs.ravel()
+    # A stable sort keeps the neighbours of each atom in bond order
+    order = np.argsort(atoms, kind="stable")
+    neighbors = pairs[:, ::-1].ravel()[order]
+    offsets = np.zeros(num_particles + 1, dtype=np.intp)
+    np.cumsum(np.bincount(atoms, minlength=num_particles), out=offsets[1:])
+    return neighbors, offsets
+
+
 def _validate_atom_lib(atom_lib: dict[str, int]) -> None:
     """
     Raise if `atom_lib` is not a one-to-one dict of atom names to type IDs.
@@ -919,7 +982,7 @@ class Sample:
 
     def _group_molecules_by_atom_type(
         self,
-    ) -> dict[int, list[tuple[str, list[list[int]] | None, list[dict] | None]]]:
+    ) -> dict[int, list[tuple[str, np.ndarray | None, list[dict] | None]]]:
         """
         Group registered molecule identifiers by their central atom type.
 
@@ -932,26 +995,31 @@ class Sample:
         Returns
         -------
         molecules_per_atom_type : dict
-            Mapping atom_type -> list of (identifier, bond_permutations,
-            bonds_spec) triples, where bond_permutations is None for an
-            unconstrained molecule or a list of neighbour-type permutations
-            otherwise, and bonds_spec is None unless the molecule also
-            requires a bonding environment on one or more of its neighbours
-            (see `_build_mol_dictionary`). Atom types with no registered
-            molecule are omitted.
-            Example (single atom type): [('O', None, None), ('O()', [[]], None),
-            ('O(H+H)', [[1, 1]], None), ('O(H+Si)', [[1, 2], [2, 1]], None)]
+            Mapping atom_type -> list of (identifier, neighbor_types,
+            bonds_spec) triples, where neighbor_types is None for an
+            unconstrained molecule or the allowed neighbour types otherwise
+            (see `_sorted_neighbor_types`), and bonds_spec is None unless the
+            molecule also requires a bonding environment on one or more of
+            its neighbours (see `_build_mol_dictionary`). Atom types with no
+            registered molecule are omitted.
+            Example (single atom type): [('O', None, None),
+            ('O()', array([], shape=(1, 0)), None),
+            ('O(H+H)', array([[1, 1]]), None), ('O(H+Si)', array([[1, 2]]), None)]
         """
         molecules_per_atom_type = {}
         for atom_type in self.type_to_name:
             candidates = [
-                (identifier, info["bonds"], info["bonds_spec"])
+                (
+                    identifier,
+                    _sorted_neighbor_types(info["bonds"]),
+                    info["bonds_spec"],
+                )
                 for identifier, info in self.molecules.items()
                 if info["atom"] == atom_type
             ]
             if not candidates:
                 continue
-            candidates.sort(key=lambda c: len(c[1][0]) if c[1] is not None else -1)
+            candidates.sort(key=lambda c: c[1].shape[1] if c[1] is not None else -1)
             molecules_per_atom_type[atom_type] = candidates
         return molecules_per_atom_type
 
@@ -1010,39 +1078,52 @@ class Sample:
             molecule_mask[identifier][:] = False
             molecule_bond_atoms[identifier][:] = 0
 
+        neighbors = offsets = None
         for atom_type, candidates in self._molecules_per_atom_type.items():
             atoms = np.where(atom_types == atom_type)[0]
 
             # Sorting guarantees an unconstrained molecule, if registered, comes first.
-            unconstrained_identifier, bond_permutations, _ = candidates[0]
-            if bond_permutations is None:
+            unconstrained_identifier, neighbor_types, _ = candidates[0]
+            if neighbor_types is None:
                 molecule_mask[unconstrained_identifier][atoms] = True
                 if len(candidates) == 1:
                     continue
 
             # Remaining candidates require a specific set of bonded neighbour types.
-            for atom in atoms:
-                other_atoms = _neighbor_atoms_excluding(
-                    atom, None, bond_topology, bond_enum
+            if neighbors is None or offsets is None:
+                neighbors, offsets = _neighbor_table(bond_topology, len(atom_types))
+            num_neighbors = offsets[atoms + 1] - offsets[atoms]
+            for identifier, neighbor_types, bonds_spec in candidates:
+                if neighbor_types is None:
+                    continue
+                num_bonds = neighbor_types.shape[1]
+                matched = atoms[num_neighbors == num_bonds]
+                other_atoms = neighbors[offsets[matched, None] + np.arange(num_bonds)]
+                other_types = np.sort(atom_types[other_atoms], axis=1)
+                is_match = (
+                    (other_types[:, None, :] == neighbor_types).all(axis=2).any(axis=1)
                 )
-                other_types = list(atom_types[other_atoms])
-                for identifier, bond_permutations, bonds_spec in candidates:
-                    if (
-                        bond_permutations is None
-                        or other_types not in bond_permutations
-                    ):
-                        continue
-                    if bonds_spec is not None and not _matches_bond_spec(
-                        other_atoms,
-                        atom_types,
-                        bonds_spec,
-                        bond_topology,
-                        bond_enum,
-                        atom,
-                    ):
-                        continue
-                    molecule_mask[identifier][atom] = True
-                    molecule_bond_atoms[identifier][atom] = other_atoms
+                matched, other_atoms = matched[is_match], other_atoms[is_match]
+                if bonds_spec is not None:
+                    is_match = np.array(
+                        [
+                            _matches_bond_spec(
+                                atom_other_atoms,
+                                atom_types,
+                                bonds_spec,
+                                bond_topology,
+                                bond_enum,
+                                atom,
+                            )
+                            for atom, atom_other_atoms in zip(
+                                matched, other_atoms, strict=True
+                            )
+                        ],
+                        dtype=bool,
+                    )
+                    matched, other_atoms = matched[is_match], other_atoms[is_match]
+                molecule_mask[identifier][matched] = True
+                molecule_bond_atoms[identifier][matched] = other_atoms
 
     def _identify_bonds(
         self,
