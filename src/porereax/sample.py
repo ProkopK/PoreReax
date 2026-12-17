@@ -1159,11 +1159,10 @@ class Sample:
             type_A, type_B = bond_info["bond"]
             in_A = molecule_mask[bond_info["mol_A"]]
             in_B = molecule_mask[bond_info["mol_B"]]
-            # Match the bond type in either order. A bond that matches in
-            # stored order is not also tried reversed (only matters if
-            # type_A == type_B).
+            # Match the bond type in either order. If type_A == type_B, both
+            # orders are tried, as either atom may be the one in mol_A.
             forward = (types_a == type_A) & (types_b == type_B)
-            reverse = ~forward & (types_a == type_B) & (types_b == type_A)
+            reverse = (types_a == type_B) & (types_b == type_A)
             # Check if the atoms belong to the corresponding registered molecules
             bond_mask[identifier] = (forward & in_A[atoms_a] & in_B[atoms_b]) | (
                 reverse & in_A[atoms_b] & in_B[atoms_a]
