@@ -1047,7 +1047,6 @@ class Sample:
     def _identify_bonds(
         self,
         bond_mask: dict[str, np.ndarray],
-        bond_count: int,
         bond_topology: np.ndarray,
         atom_types: np.ndarray,
         molecule_mask: dict[str, np.ndarray],
@@ -1064,8 +1063,6 @@ class Sample:
         bond_mask : dict
             Mask indicating, for each bond identifier, which bonds in the current
             frame belong to it. Populated in place. Shape: (num_bonds, ), dtype: bool.
-        bond_count : int
-            Number of bonds in the current frame.
         bond_topology : np.ndarray
             (num_bonds, 2) array of atom index pairs for the current frame.
         atom_types : np.ndarray
@@ -1073,25 +1070,23 @@ class Sample:
         molecule_mask : dict
             Per-molecule atom mask, as produced by `_identify_molecules`.
         """
-        for identifier in self.bonds:
-            bond_mask[identifier] = np.zeros(bond_count, dtype=bool)
-
-        for bond_id, (atom_a, atom_b) in enumerate(bond_topology):
-            type_a = atom_types[atom_a]
-            type_b = atom_types[atom_b]
-            for identifier, bond_info in self.bonds.items():
-                type_A, type_B = bond_info["bond"]
-                mol_A, mol_B = bond_info["mol_A"], bond_info["mol_B"]
-                # Check if the bond matches the registered bond type (in either order)
-                if type_a == type_A and type_b == type_B:
-                    atom_in_A, atom_in_B = atom_a, atom_b
-                elif type_a == type_B and type_b == type_A:
-                    atom_in_A, atom_in_B = atom_b, atom_a
-                else:
-                    continue
-                # Check if the atoms belong to the corresponding registered molecules
-                if molecule_mask[mol_A][atom_in_A] and molecule_mask[mol_B][atom_in_B]:
-                    bond_mask[identifier][bond_id] = True
+        if not self.bonds:
+            return
+        atoms_a, atoms_b = bond_topology[:, 0], bond_topology[:, 1]
+        types_a, types_b = atom_types[atoms_a], atom_types[atoms_b]
+        for identifier, bond_info in self.bonds.items():
+            type_A, type_B = bond_info["bond"]
+            in_A = molecule_mask[bond_info["mol_A"]]
+            in_B = molecule_mask[bond_info["mol_B"]]
+            # Match the bond type in either order. A bond that matches in
+            # stored order is not also tried reversed (only matters if
+            # type_A == type_B).
+            forward = (types_a == type_A) & (types_b == type_B)
+            reverse = ~forward & (types_a == type_B) & (types_b == type_A)
+            # Check if the atoms belong to the corresponding registered molecules
+            bond_mask[identifier] = (forward & in_A[atoms_a] & in_B[atoms_b]) | (
+                reverse & in_A[atoms_b] & in_B[atoms_a]
+            )
 
     def _sample_frames(self, chunk: range) -> None:
         """
@@ -1122,7 +1117,6 @@ class Sample:
             logger.debug(f"Processing frame {frame_idx}...")
             frame = pipeline.compute(frame_idx)
             atom_types = np.asarray(frame.particles.particle_types)
-            bond_count = frame.particles.bonds.count
             bond_topology = np.asarray(frame.particles.bonds.topology)
             bond_enum = BondsEnumerator(frame.particles.bonds)
 
@@ -1136,9 +1130,7 @@ class Sample:
                 bond_enum,
             )
             # Build bond_mask in place
-            self._identify_bonds(
-                bond_mask, bond_count, bond_topology, atom_types, molecule_mask
-            )
+            self._identify_bonds(bond_mask, bond_topology, atom_types, molecule_mask)
 
             # Sampling
             data = FrameData(
