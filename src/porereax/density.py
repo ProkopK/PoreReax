@@ -580,6 +580,7 @@ class ReactionSampler(AtomSampler):
     """
 
     _dimension: Dimension
+    lookback = 1
 
     def __init__(
         self,
@@ -626,6 +627,8 @@ class ReactionSampler(AtomSampler):
             }
         )
 
+        self._first_frame_id = 0 if context.num_previous_frames > 0 else 1
+
         # Build reaction identifiers and setup data structures for each reaction
         self._reactions: dict[str, tuple[str, str]] = {}
         for reaction in reactions:
@@ -657,50 +660,40 @@ class ReactionSampler(AtomSampler):
             self._data[reaction_key] = _setup_data_structure(
                 self._dimension,
                 self._direction,
-                context.num_frames - 1,
+                context.num_frames - self._first_frame_id,
                 self._num_bins,
                 context.box,
                 "ReactionSampler",
                 self._system_properties,
             )
         self._input["reactions"] = self._reactions
-        self._pre_positions: np.ndarray | None = None
-        self._cur_positions: np.ndarray | None = None
-        self._pre_molecule_mask: dict[str, np.ndarray] | None = None
-        self._cur_molecule_mask: dict[str, np.ndarray] | None = None
-        self._pre_bonds: coo_matrix | None = None
-        self._cur_bonds: coo_matrix | None = None
+        self._previous_frame: (
+            tuple[np.ndarray, dict[str, np.ndarray], coo_matrix] | None
+        ) = None
+
+    def warm_up(self, data: FrameData) -> None:
+        self._previous_frame = self._read_frame(data)
 
     def sample(self, data: FrameData) -> None:
-        cur_topology = data.bond_topology
-
-        self._pre_positions = self._cur_positions
-        self._pre_molecule_mask = self._cur_molecule_mask
-        self._pre_bonds = self._cur_bonds
-        self._cur_positions = data.positions
-        self._cur_molecule_mask = {
-            key: np.copy(value) for key, value in data.molecule_mask.items()
-        }
-        self._cur_bonds = coo_matrix(
-            (np.ones(cur_topology.shape[0]), (cur_topology[:, 0], cur_topology[:, 1])),
-            shape=(self._cur_positions.shape[0], self._cur_positions.shape[0]),
-            dtype=bool,
-        )
-        if self._pre_positions is None:
+        previous_frame = self._previous_frame
+        current_frame = self._read_frame(data)
+        self._previous_frame = current_frame
+        if previous_frame is None:
             return
-        assert self._pre_molecule_mask is not None and self._pre_bonds is not None
+        pre_positions, pre_molecule_mask, pre_bonds = previous_frame
+        cur_positions, cur_molecule_mask, cur_bonds = current_frame
 
         if self._position == "center":
             positions = utils.min_image_midpoint(
-                self._pre_positions, self._cur_positions, self._box
+                pre_positions, cur_positions, self._box
             )
         elif self._position == "reactant":
-            positions = self._pre_positions
+            positions = pre_positions
         elif self._position == "product":
-            positions = self._cur_positions
+            positions = cur_positions
         position_mask = self._region(positions)
 
-        reaction_events = (self._pre_bonds - self._cur_bonds).tocoo()
+        reaction_events = (pre_bonds - cur_bonds).tocoo()
         reaction_indices = np.unique(
             np.concatenate((reaction_events.row, reaction_events.col))
         )
@@ -710,12 +703,12 @@ class ReactionSampler(AtomSampler):
             identifier_product,
         ) in self._reactions.items():
             reactant_mask = (
-                self._pre_molecule_mask[identifier_reactant]
+                pre_molecule_mask[identifier_reactant]
                 if identifier_reactant != "X"
                 else True
             )
             product_mask = (
-                self._cur_molecule_mask[identifier_product]
+                cur_molecule_mask[identifier_product]
                 if identifier_product != "X"
                 else True
             )
@@ -731,8 +724,37 @@ class ReactionSampler(AtomSampler):
                 self._data[reaction_key],
                 self._dimension,
                 reaction_positions,
-                data.frame_id - 1,
+                data.frame_id - self._first_frame_id,
             )
+
+    def _read_frame(
+        self, data: FrameData
+    ) -> tuple[np.ndarray, dict[str, np.ndarray], coo_matrix]:
+        """
+        Read the atom positions, molecule masks and bonds of a frame, to
+        compare them with the next frame.
+
+        Parameters
+        ----------
+        data : FrameData
+            Atoms, bonds and identified molecules of the frame.
+
+        Returns
+        -------
+        tuple
+            Positions, a copy of the molecule masks and the bond matrix.
+        """
+        topology = data.bond_topology
+        num_atoms = data.positions.shape[0]
+        molecule_mask = {
+            key: np.copy(value) for key, value in data.molecule_mask.items()
+        }
+        bonds: coo_matrix = coo_matrix(
+            (np.ones(topology.shape[0]), (topology[:, 0], topology[:, 1])),
+            shape=(num_atoms, num_atoms),
+            dtype=bool,
+        )
+        return data.positions, molecule_mask, bonds
 
     def _combine_identifier(self, identifier: str, data: dict) -> dict:
         return _combine_density_data(data, self._dimension, self._num_bins)
