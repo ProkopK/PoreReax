@@ -184,7 +184,8 @@ def _load_pipeline(trajectory_file: StrPath, bond_file: StrPath | None) -> Pipel
     """
     if not os.path.isfile(trajectory_file):
         raise FileNotFoundError(f"Trajectory file '{trajectory_file}' not found.")
-    pipeline = import_file(trajectory_file)
+    # Sort by particle ID so that index i is the same atom in every frame
+    pipeline = import_file(trajectory_file, sort_particles=True)
     if bond_file:
         if not os.path.isfile(bond_file):
             raise FileNotFoundError(f"Bond file '{bond_file}' not found.")
@@ -798,7 +799,7 @@ class Sample:
         }
         self.sampler_inputs.append((ReactionSampler, inputs))
 
-    def _init_samplers(self, process_id: int) -> None:
+    def _init_samplers(self, process_id: int, chunk: range | None = None) -> None:
         """
         Create one instance of every registered sampler and collect the
         molecules and bonds they need identified in each frame.
@@ -810,12 +811,18 @@ class Sample:
         process_id : int
             Process ID the samplers write their partial results for, -1 for
             the main process.
+        chunk : range, optional
+            Positions in `self.frames` the samplers will sample. Default is
+            all frames.
         """
+        if chunk is None:
+            chunk = range(len(self.frames))
         context = SamplerContext(
             process_id=process_id,
             atom_lib=self.name_to_type,
             masses=self.masses,
-            num_frames=len(self.frames),
+            num_frames=len(chunk),
+            num_previous_frames=chunk.start,
             box=self.box,
             system_properties=self.system_properties,
         )
@@ -864,11 +871,18 @@ class Sample:
         self._init_samplers(process_id=-1)
 
         if num_cores > 1:
-            frame_chunks = [
-                chunk.tolist() for chunk in np.array_split(self.frames, num_cores)
+            # One consecutive chunk of selection_index for each worker
+            chunks = [
+                range(selection_index[0], selection_index[-1] + 1)
+                for selection_index in np.array_split(
+                    range(len(self.frames)), num_cores
+                )
             ]
-            for process_id, frames in enumerate(frame_chunks):
-                logger.info(f"Process {process_id}: frames {frames[0]} to {frames[-1]}")
+            for process_id, chunk in enumerate(chunks):
+                logger.info(
+                    f"Process {process_id}: frames {self.frames[chunk.start]} "
+                    f"to {self.frames[chunk.stop - 1]}"
+                )
             logger.info(f"Starting parallel sampling with {num_cores} cores...")
             # "spawn" starts every worker as a fresh interpreter, so an OVITO
             # module already imported here cannot deadlock it (as it would
@@ -876,19 +890,20 @@ class Sample:
             # before they import OVITO, so each one runs it single-threaded.
             os.environ["OVITO_THREAD_COUNT"] = "1"
             with mp.get_context("spawn").Pool(num_cores) as pool:
-                pool.starmap(self._sample_chunk, enumerate(frame_chunks))
+                pool.starmap(self._sample_chunk, enumerate(chunks))
             logger.info("Parallel sampling completed.")
         else:
             logger.info("Starting serial sampling...")
-            self._sample_frames()
+            self._sample_frames(range(len(self.frames)))
             logger.info("Serial sampling completed.")
 
+        # Combine the results from all processes
         for sampler in self.samplers:
             sampler.join_samplers(num_cores=num_cores)
 
-    def _sample_chunk(self, process_id: int, frames: list[int]) -> None:
+    def _sample_chunk(self, process_id: int, chunk: range) -> None:
         """
-        Sample `frames` in a worker process with samplers of its own.
+        Sample a chunk of the frames in a worker process with samplers of its own.
 
         Runs on the worker's unpickled copy of this instance.
 
@@ -896,12 +911,11 @@ class Sample:
         ----------
         process_id : int
             Process ID the samplers write their partial results for.
-        frames : list
-            Frame indices assigned to this worker.
+        chunk : range
+            Indices in `self.frames` assigned to this worker.
         """
-        self.frames = frames
-        self._init_samplers(process_id)
-        self._sample_frames()
+        self._init_samplers(process_id, chunk)
+        self._sample_frames(chunk)
 
     def _group_molecules_by_atom_type(
         self,
@@ -1079,11 +1093,20 @@ class Sample:
                 if molecule_mask[mol_A][atom_in_A] and molecule_mask[mol_B][atom_in_B]:
                     bond_mask[identifier][bond_id] = True
 
-    def _sample_frames(self) -> None:
+    def _sample_frames(self, chunk: range) -> None:
         """
-        Run every sampler over `self.frames` and save each sampler's result.
+        Run every sampler over a chunk of the frames and save each sampler's
+        result.
+
+        Parameters
+        ----------
+        chunk : range
+            Positions in `self.frames` to sample.
         """
         pipeline = _load_pipeline(self.trajectory_file, self.bond_file)
+        # Collect the maximum lookback of all samplers to where to start sampling.
+        max_lookback = max((sampler.lookback for sampler in self.samplers), default=0)
+        first_selection_index = max(chunk.start - max_lookback, 0)
 
         # Initialize molecule and bond data structures
         self._molecules_per_atom_type = self._group_molecules_by_atom_type()
@@ -1091,7 +1114,11 @@ class Sample:
         bond_mask: dict[str, np.ndarray] = {}
 
         # Loop over frames
-        for frame_id, frame_idx in enumerate(self.frames):
+        for frame_id, selection_index in enumerate(
+            range(first_selection_index, chunk.stop),
+            start=first_selection_index - chunk.start,
+        ):
+            frame_idx = self.frames[selection_index]  # frame in the trajectory
             logger.debug(f"Processing frame {frame_idx}...")
             frame = pipeline.compute(frame_idx)
             atom_types = np.asarray(frame.particles.particle_types)
@@ -1124,7 +1151,10 @@ class Sample:
                 system_properties=self.system_properties,
             )
             for sampler in self.samplers:
-                sampler.sample(data)
+                if frame_id >= 0:
+                    sampler.sample(data)
+                elif frame_id >= -sampler.lookback:
+                    sampler.warm_up(data)
 
         for sampler in self.samplers:
             sampler.save_object()

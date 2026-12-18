@@ -36,7 +36,7 @@ sampler.add_bond_density_sampling(
 |---|---|
 | `"Cartesian1D"` | `"x"`, `"y"`, `"z"` |
 | `"Cartesian2D"` | `"xy"`, `"xz"`, `"yz"` |
-| `"Pore1D"` | `"z"` (pore axis), `"r"` (radial distance), `"p"` (azimuthal angle φ), `"d"` (signed distance from the nearest pore mouth) |
+| `"Pore1D"` | `"r"` (radial distance), `"p"` (azimuthal angle φ), `"d"` (signed distance from the nearest pore mouth) |
 | `"Pore2D"` | `"rp"`, `"rz"`, `"pz"` |
 
 `num_bins` sets the number of histogram bins (for both axis, in the 2D case); it is ignored for `"Time"`.

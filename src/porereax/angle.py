@@ -114,19 +114,21 @@ class AngleSampler(AtomSampler):
                 atom_c_type = self._angle[2]
                 bonded_types = data.atom_types[bonded_atoms]
             angles = []
-            # Iterate over each pair of atoms in that molecule
+            # Iterate over each unordered pair of bonded atoms, so that each
+            # angle is counted once
             for i in range(bonded_atoms.shape[1]):
-                for j in range(bonded_atoms.shape[1]):
-                    if i == j:
-                        continue
+                for j in range(i + 1, bonded_atoms.shape[1]):
                     atom_a = bonded_atoms[:, i]
                     atom_b = atom_indices
                     atom_c = bonded_atoms[:, j]
-                    # Filter for specific A-B-C triplet if specified
+                    # Filter for specific A-B-C triplet if specified, with the
+                    # outer atoms in either order
                     if self._angle:
-                        mask_a = bonded_types[:, i] == atom_a_type
-                        mask_c = bonded_types[:, j] == atom_c_type
-                        valid_mask = mask_a & mask_c
+                        type_i = bonded_types[:, i]
+                        type_j = bonded_types[:, j]
+                        valid_mask = (
+                            (type_i == atom_a_type) & (type_j == atom_c_type)
+                        ) | ((type_i == atom_c_type) & (type_j == atom_a_type))
                         atom_a = atom_a[valid_mask]
                         atom_b = atom_b[valid_mask]
                         atom_c = atom_c[valid_mask]
