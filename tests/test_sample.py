@@ -1,6 +1,7 @@
 import warnings
 from pathlib import Path
 
+import numpy as np
 import pytest
 from conftest import assert_sample_object_files
 
@@ -206,3 +207,23 @@ def test_sample_every_nth_frame(tmp_path, is_parallel):
 
     data = load_object(name_out + ".obj")
     assert data["O"]["densities"].shape == (6,)
+
+
+def test_identify_bonds_same_type_matches_either_atom_order():
+    # Four O atoms; "O(H)" atoms are 0 and 3, "O()" atoms are 1 and 2
+    sampler = Sample.__new__(Sample)
+    sampler.bonds = {
+        "(H)O-O()": {"bond": [2, 2], "mol_A": "O(H+O)", "mol_B": "O(O)"},
+    }
+    molecule_mask = {
+        "O(H+O)": np.array([True, False, False, True]),
+        "O(O)": np.array([False, True, True, False]),
+    }
+    bond_topology = np.array([[0, 1], [2, 3], [1, 2], [0, 3]])
+    bond_mask = {}
+    sampler._identify_bonds(
+        bond_mask, bond_topology, np.array([2, 2, 2, 2]), molecule_mask
+    )
+    # (0, 1) matches in stored order, (2, 3) only reversed, (1, 2) and
+    # (0, 3) have both atoms in the same molecule
+    assert bond_mask["(H)O-O()"].tolist() == [True, True, False, False]
